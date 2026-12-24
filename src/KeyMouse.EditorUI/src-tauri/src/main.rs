@@ -25,11 +25,9 @@ mod schema;
 #[cfg(windows)]
 mod startup;
 mod store;
+mod window_close;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// 只有文档窗口拥有未保存状态，辅助窗口的关闭不参与文档确认。
 fn is_document_window(label: &str) -> bool {
@@ -45,30 +43,6 @@ mod window_tests {
             assert!(!super::is_document_window(auxiliary));
         }
     }
-}
-
-/// 界面里有没有未保存的改动。
-///
-/// 外壳不解析流程内容，所以它自己判断不了"脏了没有"——界面每次改动后推过来一个布尔值，
-/// 外壳只在用户点 × 时用它决定"直接关"还是"先问一句"。
-struct ShellState {
-    dirty: Arc<AtomicBool>,
-}
-
-/// 界面推来的脏标记。
-#[tauri::command]
-fn set_dirty(state: tauri::State<'_, ShellState>, dirty: bool) {
-    state.dirty.store(dirty, Ordering::Relaxed);
-}
-
-/// 界面确认"可以关"之后，让外壳真的关窗。
-///
-/// 为什么不在界面里直接 `getCurrentWindow().close()`：那条路会再走一遍
-/// `CloseRequested`，脏标记还在的话又会被拦回来，于是永远关不掉。
-#[tauri::command]
-fn close_window(window: tauri::Window) -> Result<(), String> {
-    store::remember_size(&window);
-    window.destroy().map_err(|e| e.to_string())
 }
 
 /// 界面里没接住的错误推到这里，和 Rust 侧的 panic 落在同一个文件。
@@ -126,7 +100,10 @@ fn clamp_to_monitor(window: &tauri::WebviewWindow) {
     let min_w = (760.0 * scale).round() as u32;
     let min_h = (520.0 * scale).round() as u32;
     let max_w = area.width.saturating_sub(margin_x.max(0) as u32).max(min_w);
-    let max_h = area.height.saturating_sub(margin_y.max(0) as u32).max(min_h);
+    let max_h = area
+        .height
+        .saturating_sub(margin_y.max(0) as u32)
+        .max(min_h);
     if let Ok(size) = window.outer_size() {
         let w = size.width.min(max_w);
         let h = size.height.min(max_h);
@@ -154,8 +131,11 @@ fn main() {
     }
     crashlog::install();
 
-    let dirty = Arc::new(AtomicBool::new(false));
-
+    let mut context = tauri::generate_context!();
+    // The single-instance mutex and the default WebView2 data directory both use this identifier.
+    if startup::is_elevated() {
+        context.config_mut().identifier.push_str(".admin");
+    }
     tauri::Builder::default()
         // 单实例必须第一个装：后装的插件会在"第二个实例"还没被拦下时先跑起来。
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -163,8 +143,7 @@ fn main() {
             // 注意不能在这里直接读文件——读文件是 files.rs 的事，界面自己也有一份打开逻辑，
             // 这里只发一个"有人点名了这份文件"的意图。
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+                let _ = window_close::restore(app);
                 if let Some(path) = argv.get(1) {
                     if !path.starts_with('-') {
                         let _ = window.emit("shell://open-external", path.clone());
@@ -185,7 +164,9 @@ fn main() {
         }
             // 窗口大小在壳里恢复，不交给界面：界面要等 webview 起来才有机会说话，
             // 那时窗口已经在屏幕上以默认大小闪了一下。这里在窗口显示前就改好。
-            if let (Some(window), Some(saved)) = (app.get_webview_window("main"), store::window_size()) {
+            if let (Some(window), Some(saved)) =
+                (app.get_webview_window("main"), store::window_size())
+            {
                 // 屏幕可能变过（换了显示器、改了缩放、上次记的是更大的窗口或更靠下的位置）：
                 // 把上次的大小**和位置**都夹进当前这块屏幕。只夹大小不夹位置的话，窗口会有一截
                 // 落到屏幕外面——底部状态行和「输出」按钮永远点不到。
@@ -235,9 +216,6 @@ fn main() {
 
             Ok(())
         })
-        .manage(ShellState {
-            dirty: Arc::clone(&dirty),
-        })
         .manage(run::RunState::default())
         .manage(mini::MiniState::default())
         .manage(hud::HudLog::default())
@@ -282,26 +260,11 @@ fn main() {
             store::theme_options,
             store::forget_recent,
             store::clear_recent,
-            set_dirty,
-            close_window,
+            store::close_preferences,
+            store::save_close_preferences,
+            window_close::apply_window_close,
             log_error,
         ])
-        .on_window_event(move |window, event| {
-            // 只拦"用户想关窗"这一种；销毁走 destroy()，不会回到这里。
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                // 脏标记属于文档主窗；HUD 等辅助窗口必须能独立关闭。
-                if !is_document_window(window.label()) {
-                    return;
-                }
-                if !dirty.load(Ordering::Relaxed) {
-                    // 真要走，先把窗口大小记下来：下次开还是这个大小。
-                    store::remember_size(window);
-                    return;
-                }
-                api.prevent_close();
-                let _ = window.emit("shell://close-requested", ());
-            }
-        })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("启动失败：Tauri 外壳起不来多半是 WebView2 或资源缺失，看 docs/dev/editor-ui.md");
 }

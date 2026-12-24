@@ -11,7 +11,7 @@
       默认            SetForegroundWindow + CopyFromScreen。真实像素，所见即所得；
                       代价是会遮挡别的窗口，且必须先让窗口能被切到前台。
       -PrintWindow    用 WM_PRINT 让窗口自己绘制。窗口被别的窗口盖住、或桌面被锁时也能拿到内容；
-                      代价是 WinUI / 分层组合的窗口经常只截到一片空白。
+                      代价是 使用分层合成的窗口经常只截到一片空白。
       -FullScreen     整屏，用来记录"当时桌面上是什么样"。
 
     程序会在截图前尝试把调用进程设为 Per-Monitor V2 感知，否则在高 DPI 下
@@ -42,7 +42,7 @@
     截编辑器窗口，打印产物路径。
 
 .EXAMPLE
-    pwsh tools\diagnostics\screenshot.ps1 -Process KeyMouse.FlowEditor -Client
+    pwsh tools\diagnostics\screenshot.ps1 -Process KeyMouse.Editor -Client
     只截内容区——检查布局时用它，标题栏会干扰对边距的判断。
 
 .EXAMPLE

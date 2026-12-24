@@ -50,7 +50,6 @@ if ($problems.Count -gt 0) { Write-Host "`n版本关卡：没过（$($problems.C
 # ---- 2. 谁该用哪条线 ---------------------------------------------------------------
 $expected = @{
     'src\KeyMouse.Cli\KeyMouse.Cli.csproj'               = 'ProductVersion'
-    'src\KeyMouse.FlowEditor\KeyMouse.FlowEditor.csproj' = 'ProductVersion'
     'src\KeyMouse.Setup\KeyMouse.Setup.csproj'           = 'ProductVersion'
     'src\KeyMouse.Core\KeyMouse.Core.csproj'             = 'EngineVersion'
     'src\KeyMouse.Runner\KeyMouse.Runner.csproj'         = 'EngineVersion'

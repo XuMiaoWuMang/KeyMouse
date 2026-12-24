@@ -16,6 +16,9 @@ internal static class Program
     {
         if (args.Length > 0 && args[0] == "--capabilities") return UiAccessCommand.Diagnose();
 #if !UIACCESS_FLAVOR
+        if (args is ["--editor-admin-run", .. var run]) return UiAccessCommand.RunElevated(run);
+        if (args is ["--editor-admin-worker", var pipe, var nonce, var parent, .. var job])
+            return UiAccessCommand.IsEditorRun(job) ? UiAccessCommand.Helper([pipe, nonce, parent], job) : 2;
         if (args.Length > 0 && args[0] == "--uiaccess-run") return UiAccessCommand.Run(args[1..]);
 #endif
         if (args.Length > 0 && args[0] == "--uiaccess-helper") return UiAccessCommand.Helper(args[1..]);

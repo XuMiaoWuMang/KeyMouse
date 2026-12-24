@@ -10,7 +10,7 @@
       "problemMatcher": "$msbuild"
     },
     {
-      "label": "km: build all (+ editor)",
+      "label": "km: build .NET solution",
       "type": "shell",
       "command": "pwsh",
       "args": ["-NoProfile", "-File", "${workspaceFolder}/tools/dev/km.ps1", "ba"],

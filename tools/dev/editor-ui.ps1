@@ -21,7 +21,7 @@
     package  编译完整 Tauri exe（src-tauri\target\release\KeyMouse.Editor.exe）
     check    svelte-check 类型与模板检查
     test     前端单测（vitest）与外壳单测（cargo test）
-    icons    从 src-tauri\icons\source.png 重新生成整套图标
+    icons    从工作台共用的 src\assets\keymouse.svg 重新生成桌面图标
     clean    删 node_modules 与 src-tauri\target
 
 .PARAMETER Registry
@@ -46,7 +46,7 @@ $app = Join-Path $root 'src\KeyMouse.EditorUI'
 $logs = Join-Path $root 'artifacts\tests\editor-ui'
 
 if (-not (Test-Path $app)) {
-    throw "找不到 $app —— 这个脚本只管新外壳；老编辑器请用 km.ps1 的 e 动词。"
+    throw "找不到 Tauri 编辑器项目：$app"
 }
 
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
@@ -81,7 +81,29 @@ try {
             $log = Join-Path $logs ("dev-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
             Write-Host "开发窗口：日志写到 $log" -ForegroundColor DarkGray
             Write-Host "关掉窗口后 Ctrl+C 结束；只改前端时不需要重启这个命令。" -ForegroundColor DarkGray
-            pnpm tauri dev 2>&1 | Tee-Object -FilePath $log
+            # Vite and the native shell must always select the same port, even with another dev session open.
+            $port = 5183
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port)
+            try { $listener.Start() }
+            catch [Net.Sockets.SocketException] {
+                $listener.Stop()
+                $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+                $listener.Start()
+                $port = $listener.LocalEndpoint.Port
+            }
+            finally { $listener.Stop() }
+            $config = @{ build = @{
+                devUrl = "http://127.0.0.1:$port"
+                beforeDevCommand = "pnpm exec vite --host 127.0.0.1 --port $port --strictPort"
+            } } | ConvertTo-Json -Compress
+            # pnpm's Windows shim does not preserve JSON argument quoting. Pass a config file instead.
+            $override = Join-Path ([IO.Path]::GetTempPath()) ("keymouse-dev-" + [guid]::NewGuid() + '.json')
+            try {
+                [IO.File]::WriteAllText($override, $config)
+                pnpm tauri dev --config $override 2>&1 | Tee-Object -FilePath $log
+                if ($LASTEXITCODE -ne 0) { throw "开发编辑器启动失败，详见 $log" }
+            }
+            finally { Remove-Item -LiteralPath $override -ErrorAction SilentlyContinue }
         }
 
         'build' {
@@ -123,17 +145,12 @@ try {
         }
 
         'icons' {
-            # 源图由 tools\build\make-icon.py 生成；这里只负责从源图铺开一整套尺寸。
-            $source = Join-Path $app 'src-tauri\icons\source.png'
-            if (-not (Test-Path $source)) {
-                throw "没有 $source —— 先跑 python tools\build\make-icon.py 生成源图（需要 Pillow）。"
-            }
-            Invoke-Step '生成图标（tauri icon）' { pnpm tauri icon $source }
-            # Tauri 会顺手生成 android/ios 两套，这个产品不发移动端，删掉免得占地方。
-            foreach ($extra in 'android', 'ios') {
-                $dir = Join-Path $app "src-tauri\icons\$extra"
-                if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-            }
+            $source = Join-Path $app 'src\assets\keymouse.svg'
+            $staging = Join-Path $app 'src-tauri\target\icon-export'
+            $icons = Join-Path $app 'src-tauri\icons'
+            Invoke-Step '生成图标（tauri icon）' { pnpm tauri icon $source --output $staging }
+            # 只收桌面产物；Tauri 同时生成的 Android/iOS 子目录留在构建缓存里。
+            Get-ChildItem -LiteralPath $staging -File | Copy-Item -Destination $icons -Force
         }
 
         'clean' {

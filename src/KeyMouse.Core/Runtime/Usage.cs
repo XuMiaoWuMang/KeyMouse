@@ -46,7 +46,7 @@ internal static class Usage
             new("key type <文本> [--interval 毫秒]", "输入文本（Unicode 注入，不依赖输入法/键盘布局）。默认每字 15ms；--interval 0 最快但可能丢字"),
         ]),
 
-        new("Agent 接入（本地标准输入输出）", null,
+        new("MCP 工具服务（本地标准输入输出）", null,
         [
             new("mcp [--allow-input]", "启动 MCP 服务；默认只读窗口和 OCR，显式允许后才能点击、按键和输入文字"),
         ]),
@@ -118,8 +118,8 @@ internal static class Usage
 
         new("流程（录制出来的 JSON，以及图形编辑器）", new[]
         {
-            "用 WinUI 图形编辑器打开一个流程：左边是步骤列表，右边改参数，「从屏幕取区域」直接拉选区浮层，「试运行/播放」调用的还是 run 本身。",
-            "编辑器在 src\\KeyMouse.FlowEditor，需要单独构建：pwsh tools\\dev\\km.ps1 ba（km ba 同时会重新打包命令行）。",
+            "用 Tauri 图形编辑器打开一个流程：左边是步骤列表，右边改参数，「从屏幕取区域」直接拉选区浮层，「试运行/播放」调用的还是 run 本身。",
+            "开发树里用 pwsh tools\\dev\\km.ps1 ub 构建编辑器，用 pwsh tools\\dev\\km.ps1 d 更新它调用的命令行。",
         },
         [
             new("flow edit <流程.json>", ""),
@@ -195,7 +195,7 @@ internal static class Usage
 
         new("环境与排障", new[]
         {
-            "开发树与安装版的目录形态不同：开发树里命令行在 artifacts\\cli\\KeyMouse.exe、编辑器在 src\\KeyMouse.FlowEditor\\bin\\…；",
+            "开发树与安装版的目录形态不同：开发树里命令行在 artifacts\\cli\\KeyMouse.exe、编辑器在 src\\KeyMouse.EditorUI\\src-tauri\\target\\release\\KeyMouse.Editor.exe；",
             "安装版里编辑器在 <安装目录>\\、命令行在 <安装目录>\\cli\\。doctor 会把这一次判定用的每一个候选位置都列出来。",
         },
         [

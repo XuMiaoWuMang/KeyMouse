@@ -1,7 +1,6 @@
 //! 崩溃与错误日志。
 //!
-//! 装在用户目录里（`%LOCALAPPDATA%\KeyMouse\editor-crash.log`），和老的 WinUI 外壳同一个位置——
-//! 用户习惯了一句话"看那个日志"，换外壳不该让这句话失效。
+//! 日志位置：`%LOCALAPPDATA%\KeyMouse\editor-crash.log`。
 //!
 //! 记三件事：Rust 侧的 panic、界面里没接住的异常（由前端调 `log_error` 推来）、启动那一行。
 //! 只追加、不轮转：这个文件正常情况下一辈子是空的。
@@ -33,7 +32,11 @@ pub fn crash_log_path() -> String {
 /// 追加一行（带本地时间）。
 pub fn write(line: &str) {
     let path = log_path();
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         let _ = writeln!(file, "{}  {}", stamp(), line);
     }
 }
@@ -68,7 +71,9 @@ fn stamp() -> String {
 pub fn install() {
     write(&format!(
         "启动 {}",
-        std::env::args().nth(1).unwrap_or_else(|| "（没有点名文件）".into())
+        std::env::args()
+            .nth(1)
+            .unwrap_or_else(|| "（没有点名文件）".into())
     ));
 
     let previous = std::panic::take_hook();

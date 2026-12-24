@@ -17,7 +17,6 @@
     <InternalsVisibleTo Include="KeyMouse.Tests" />
     <InternalsVisibleTo Include="KeyMouse" />
     <InternalsVisibleTo Include="KeyMouse.Runner" />
-    <InternalsVisibleTo Include="KeyMouse.FlowEditor" />
     <InternalsVisibleTo Include="KeyMouseSetup" />
     <Using Include="KeyMouse.Flow" />
     <Using Include="KeyMouse.Product" />

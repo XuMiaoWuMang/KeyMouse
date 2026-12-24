@@ -20,6 +20,7 @@
         "minWidth": 760,
         "minHeight": 520,
         "center": true,
+        "decorations": false,
         "resizable": true
       }
     ],
@@ -30,6 +31,6 @@
   "bundle": {
     "active": false,
     "targets": "all",
-    "icon": []
+    "icon": ["icons/icon.ico"]
   }
 }

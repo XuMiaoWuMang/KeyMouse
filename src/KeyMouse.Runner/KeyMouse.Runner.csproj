@@ -16,7 +16,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="KeyMouse" />
     <InternalsVisibleTo Include="KeyMouse.Tests" />
-    <InternalsVisibleTo Include="KeyMouse.FlowEditor" />
   </ItemGroup>
 
   <ItemGroup>

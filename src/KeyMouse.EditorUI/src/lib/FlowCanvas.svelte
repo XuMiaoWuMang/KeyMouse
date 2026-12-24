@@ -8,8 +8,9 @@
    *
    * 交互只有三件：滚轮缩放、拖空白平移、拖节点换位置；点节点由外面的抽屉展示详情。
    */
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import StepIcon from './StepIcon.svelte';
+  import Icon from './Icon.svelte';
   import {
     applyNodePositions,
     layoutFlow,
@@ -42,6 +43,7 @@
   export let steps: FlowStep[] = [];
   /** 调用展开由插槽提供独立文件编辑器，绝不拼入父流程 steps。 */
   export let allowCalls = true;
+  export let onstartadd: (() => void) | undefined = undefined;
   let openedCalls = new Set<string>();
   let visibleCalls = new Set<string>();
   function toggleCall(node: CanvasNode): void {
@@ -279,7 +281,7 @@
     const usableW = Math.max(80, rect.width - 96);
     const next = Math.min(0.9, usableW / Math.max(contentBounds.width, 1));
     scale = clamp(next, 0.5, 0.9);
-    const left = Math.max(28, (rect.width - Math.min(contentBounds.width, rect.width / scale)) / 2);
+    const left = Math.max(28, (rect.width - contentBounds.width * scale) / 2);
     // 内容包在固定原点的 world-content 里；视口偏移要把原点一起扣掉，否则负数区域
     // 虽然存在，却会被推到屏幕外。
     ox = left - (WORLD_ORIGIN + contentBounds.minX) * scale;
@@ -299,6 +301,37 @@
     ox = (rect.width - contentBounds.width * scale) / 2 - (WORLD_ORIGIN + contentBounds.minX) * scale;
     oy = (rect.height - contentBounds.height * scale) / 2 - (WORLD_ORIGIN + contentBounds.minY) * scale;
     fittedOnce = true;
+  }
+
+  /** Keep the current zoom and bring a step picked elsewhere into the viewport. */
+  export async function reveal(path: NodePath, focus = false): Promise<void> {
+    await tick();
+    const node = baseNodes.get(pathKey(path));
+    if (!node || !viewport?.clientWidth || !viewport.clientHeight) return;
+    if (!fittedOnce) home();
+    const left = ox + (WORLD_ORIGIN + node.x) * scale;
+    const top = oy + (WORLD_ORIGIN + node.y) * scale;
+    if (left < 16 || top < 16 || left + node.w * scale > viewport.clientWidth - 16 ||
+        top + node.h * scale > viewport.clientHeight - 16) {
+      ox = viewport.clientWidth / 2 - (WORLD_ORIGIN + node.x + node.w / 2) * scale;
+      oy = viewport.clientHeight / 2 - (WORLD_ORIGIN + node.y + node.h / 2) * scale;
+    }
+    if (focus) {
+      await tick();
+      viewport.querySelector<HTMLElement>(`[data-node-key="${pathKey(path)}"]`)?.focus({ preventScroll: true });
+    }
+  }
+
+  async function homeOrReveal() {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    if (!fittedOnce) home();
+    if (selected) void reveal(selected);
+  }
+
+  export function openChild(path: NodePath): void {
+    const key = pathKey(path);
+    const node = baseNodes.get(key);
+    if (node?.step.type === 'call' && !visibleCalls.has(key)) toggleCall(node);
   }
 
   function zoomAround(factor: number, px?: number, py?: number): void {
@@ -661,11 +694,18 @@
 
   // 第一次拿到真实尺寸时再适配一次：启动瞬间 viewport 还是 0×0，fit 会算出负偏移。
   onMount(() => {
+    // Docking the inspector changes the real viewport. Keep the same world point
+    // centered without refitting, losing a manual zoom, or rewriting any node.
+    let previousWidth = viewport.clientWidth;
     const observer = new ResizeObserver(() => {
+      const width = viewport.clientWidth;
+      if (width < 40) return;
       if (!fittedOnce) home();
+      else if (previousWidth >= 40) ox += (width - previousWidth) / 2;
+      previousWidth = width;
     });
     if (viewport) observer.observe(viewport);
-    void homeSoon();
+    void homeOrReveal();
     return () => {
       observer.disconnect();
       clearPressTimer();
@@ -714,7 +754,7 @@
           markerHeight="5.5"
           orient="auto-start-reverse"
         >
-          <path d="M 0 0 L 8 4 L 0 8 Z" fill="var(--kp-rule-strong)"></path>
+          <path d="M 0 0 L 8 4 L 0 8 Z" fill="var(--kp-wire)"></path>
         </marker>
         <marker
           id="km-arrow-active"
@@ -799,6 +839,7 @@
         class:failed={result != null && !result.ok}
         role="button"
         tabindex="0"
+        data-node-key={pathKey(node.path)}
         aria-label={run
           ? `连续操作，${run.paths.length} 步，${runOriginLabel(run)}`
           : `${stepTitle(node.step.type)}，${node.origin}`}
@@ -953,13 +994,17 @@
 
   {#if steps.length === 0}
     <div class="empty-canvas">
-      <p class="kicker">空白画布</p>
-      <p>从上面「＋ 添加」里选一个操作，或先加载一份流程。</p>
+      <span class="empty-symbol"><Icon name="graph" size={25} /></span>
+      <h2>空白画布</h2>
+      {#if onstartadd}
+        <p>添加第一个步骤，开始编排流程。</p>
+        <button on:click={onstartadd}><Icon name="plus" size={15} />添加第一步</button>
+      {:else}<p>从工具栏选择操作，添加第一个步骤。</p>{/if}
     </div>
   {/if}
 
   <div class="canvas-hint" aria-hidden="true">
-    {freeLayout ? '自由布局 · 拖节点移动 · 滚轮缩放 · 左键空白框选 · 右键平移' : '滚轮缩放 · 左键拖空白框选 · 右键拖空白平移'}
+    滚轮缩放 · 空白处框选 · 右键平移
   </div>
 
   {#if draggingPaths.length > 1}
@@ -984,6 +1029,7 @@
   .run-toggle { margin-left: auto; padding: 2px 5px; font-size: 10px; }
   .call-toggle:focus-visible, .run-toggle:focus-visible, .child-panel-heading button:focus-visible { outline: 2px solid var(--kp-cue); outline-offset: 2px; }
   .canvas {
+    container-type: inline-size;
     position: absolute;
     inset: 0;
     overflow: hidden;
@@ -1022,22 +1068,19 @@
 
   .edge-path {
     fill: none;
-    stroke: var(--kp-rule-strong);
-    stroke-width: 1.1;
+    stroke: var(--kp-wire);
+    stroke-width: 1.35;
     stroke-linecap: round;
     stroke-linejoin: round;
-    opacity: 0.62;
   }
 
   .edge-path.false,
   .edge-path.back {
     stroke-dasharray: 4 4;
-    opacity: 0.5;
   }
 
   .edge-path.loop {
     stroke: var(--kp-signal);
-    opacity: 0.5;
   }
 
   .edge-label {
@@ -1284,9 +1327,7 @@
     clip-path: polygon(7% 0, 93% 0, 100% 50%, 93% 100%, 7% 100%, 0 50%);
   }
 
-  .shape-flow .plate {
-    background: var(--kp-ink);
-  }
+
 
   .shape-flow .node-inner {
     padding: 8px 24px;
@@ -1297,9 +1338,7 @@
     border-radius: 999px;
   }
 
-  .shape-loop .plate {
-    background: var(--kp-ink);
-  }
+
 
   .shape-loop .node-inner {
     padding: 8px 20px;
@@ -1310,9 +1349,7 @@
     border-radius: 10px;
   }
 
-  .shape-action .plate {
-    background: var(--kp-ink);
-  }
+
 
   .shape-action .node-inner {
     padding: 8px 14px 8px 16px;
@@ -1353,12 +1390,16 @@
   }
 
   .node:not(.selected):focus-visible .plate {
-    background: var(--kp-ink);
+    background: var(--kp-signal);
+  }
+
+  .node:not(.selected):focus-visible .node-inner {
+    inset: 2px;
   }
 
   .node-head {
     display: flex;
-    justify-content: flex-end;
+    justify-content: flex-start;
     align-items: baseline;
     gap: 10px;
     min-height: 9px;
@@ -1382,7 +1423,7 @@
     display: flex;
     align-items: center;
     gap: 7px;
-    font: 500 14px/1.18 var(--kp-font-serif);
+    font: 650 14px/1.18 var(--kp-font);
     letter-spacing: 0.02em;
     color: var(--kp-ink);
     white-space: nowrap;
@@ -1402,7 +1443,7 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     -webkit-box-orient: vertical;
-    font-size: 10px;
+    font-size: 11px;
     line-height: 1.25;
     color: var(--kp-ink2);
     word-break: break-word;
@@ -1573,17 +1614,9 @@
     pointer-events: none;
   }
 
-  .empty-canvas .kicker {
-    margin: 0 0 8px;
-    font: 500 10px/1 var(--kp-font-mono);
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-    color: var(--kp-signal);
-  }
-
-  .empty-canvas p:last-child {
-    margin: 0;
-    font-size: 12px;
-    line-height: 1.7;
-  }
+  .empty-symbol { display: inline-flex; padding: 11px; margin-bottom: 8px; background: var(--kp-signal-off); color: var(--kp-signal); border-radius: 9px; }
+  .empty-canvas h2 { margin: 0 0 5px; font-size: 18px; color: var(--kp-ink); }
+  .empty-canvas p { margin: 0; font-size: 13px; }
+  .empty-canvas button { display: inline-flex; align-items: center; gap: 5px; margin-top: 12px; padding: 5px 10px; border: 1px solid var(--kp-rule); border-radius: var(--kp-radius-control); background: var(--kp-card); color: var(--kp-signal); pointer-events: auto; }
+  @container (max-width: 560px) { .canvas-hint { display: none; } }
 </style>

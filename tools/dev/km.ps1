@@ -3,13 +3,10 @@
     km —— 日常开发入口。一条命令做一件事，默认只做该做的那件。
 
         .\km b            只编译 CLI（含 Core / Runner），不碰编辑器        ~1s
-        .\km ba           编译整个解决方案（含 WinUI 编辑器与安装程序）     ~18s
-        .\km e            编译编辑器，并把 CLI 发到 artifacts\cli（编辑器连它）
-        .\km e -NoCli     只编译编辑器，不碰 artifacts
-        .\km e -NoElevate 普通权限构建编辑器（调界面用：不弹 UAC，也能被普通权限的 KeyMouse 点）
-        .\km u            起新编辑器外壳（Tauri + Svelte）的开发模式
-        .\km ub           打新外壳的发布版
-        .\km ut           跑新外壳的两层测试（vitest + cargo test）
+        .\km ba           编译 .NET 解决方案（含安装程序，不构建 Tauri）
+        .\km u            启动编辑器（Tauri + Svelte）开发模式
+        .\km ub           构建 Tauri 编辑器发布版
+        .\km ut           跑编辑器的两层测试（vitest + cargo test）
         .\km t            单元测试（全部，不需要桌面，跑已编译的 exe）      ~1s
         .\km t parsing    只跑改到的模块（可写多个）                        ~1s
         .\km tl           列出测试模块
@@ -27,13 +24,7 @@
         .\km docs         文档链接检查
         .\km clean        清掉 bin / obj / artifacts
 
-    为什么默认只编译 CLI：整个解决方案里大部分时间花在 WinUI 编辑器的 XAML 上，
-    而 CLI 只改 Core 时重建是 1.7s。编辑器不参与就不该付这笔钱。
-
-    为什么 km e 顺带打包 CLI：开发树里编辑器找的是 artifacts\cli\KeyMouse.exe
-    （安装版找的是自己目录下的 cli\KeyMouse.exe，两者约定见 docs/guide/environments.md）。
-    只重建 bin 的话，在编辑器里跑的还是旧逻辑——实测踩过：换行输入明明改了，
-    编辑器里跑出来仍然是一行。这 5 秒买的是"看到的就是刚改的"。
+    开发树的编辑器优先使用 artifacts\cli\KeyMouse.exe；改过引擎后用 .\km d 刷新它。
 #>
 [CmdletBinding()]
 param(
@@ -49,7 +40,6 @@ $cliBin = Join-Path $root 'src\KeyMouse.Cli\bin\Release\net10.0-windows\KeyMouse
 $cliArtifact = Join-Path $artifacts 'cli\KeyMouse.exe'
 $testsProject = Join-Path $root 'tests\KeyMouse.Tests\KeyMouse.Tests.csproj'
 $testsExe = Join-Path $root 'tests\KeyMouse.Tests\bin\Release\net10.0-windows\KeyMouse.Tests.exe'
-$editorProject = Join-Path $root 'src\KeyMouse.FlowEditor\KeyMouse.FlowEditor.csproj'
 $solution = Join-Path $root 'KeyMouse.sln'
 
 function Say([string]$text, [string]$color = 'Cyan') { Write-Host $text -ForegroundColor $color }
@@ -126,59 +116,27 @@ switch ($Verb) {
     'build' { BuildCli; break }
 
     { $_ -in 'ba', 'build-all' } {
-        Say '-> 编译整个解决方案（编辑器 + 安装程序）'
+        Say '-> 编译 .NET 解决方案（含安装程序，不构建 Tauri）'
         Timed 'sln' { RunDotnet @('build', $solution, '-c', 'Release', '--nologo', '-v:q') }
-        break
-    }
-
-    { $_ -in 'e', 'editor' } {
-        Say '-> 编译编辑器（WinUI 3）'
-        # -NoElevate：换成 app.unelevated.manifest，出来的编辑器是普通权限。
-        # 只是调界面时用它——省掉每次启动的 UAC，也让普通权限的 KeyMouse 能点它。
-        # 清单是链接进 apphost 的，而 Windows App SDK 会把我们给的清单**再合并一次**到
-        # obj\…\Manifests\app.manifest；这两个产物都不会因为 -p:KeyMouseElevated 变了就重做，
-        # 于是会出现"改了参数、exe 里还是上一轮的权限"。先删掉它们再编。
-        $editorObj = Join-Path $root 'src\KeyMouse.FlowEditor\obj'
-        if (Test-Path $editorObj) {
-            Get-ChildItem $editorObj -Recurse -Filter 'app.manifest' -File -ErrorAction SilentlyContinue |
-                ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
-        }
-        $editorExe = Join-Path $root 'src\KeyMouse.FlowEditor\bin\Release\net10.0-windows10.0.26100.0\win-x64\KeyMouse.FlowEditor.exe'
-        if (Test-Path $editorExe) {
-            try { Remove-Item $editorExe -Force }
-            catch { Say '   编辑器还开着（KeyMouse.FlowEditor.exe 被占用），先关掉它' }
-        }
-        $editorArgs = @('build', $editorProject, '-c', 'Release', '--nologo', '-v:q')
-        if ($Rest -contains '-NoElevate') {
-            Say '   普通权限构建（app.unelevated.manifest）：录不到管理员窗口'
-            $editorArgs += '-p:KeyMouseElevated=false'
-        }
-        Timed 'editor' { RunDotnet $editorArgs }
-
-        # 开发树里编辑器找的是 artifacts\cli\KeyMouse.exe：只重建 bin 会让它在旧引擎上跑
-        if ($Rest -notcontains '-NoCli') {
-            Say '-> 重新打包 artifacts\cli（开发树的编辑器用的就是这个 exe）'
-            PublishCli
-        }
         break
     }
 
     { $_ -in 'u', 'ui' } {
         # 新外壳（Tauri）。真正的逻辑在 tools\dev\editor-ui.ps1——那里还要处理 cargo 的
         # 证书吊销、vite 的 watch 忽略等环境坑，不适合搬进 km。
-        Say '-> 新编辑器外壳（Tauri）'
+        Say '-> 编辑器（Tauri）'
         & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'editor-ui.ps1') dev
         exit $LASTEXITCODE
     }
 
     { $_ -in 'ub', 'ui-build' } {
-        Say '-> 新编辑器外壳：构建完整 Tauri exe'
+        Say '-> 编辑器：构建完整 Tauri exe'
         & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'editor-ui.ps1') package
         exit $LASTEXITCODE
     }
 
     { $_ -in 'ut', 'ui-test' } {
-        Say '-> 新编辑器外壳：两层测试（vitest + cargo test）'
+        Say '-> 编辑器：两层测试（vitest + cargo test）'
         & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'editor-ui.ps1') test
         exit $LASTEXITCODE
     }

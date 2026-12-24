@@ -160,7 +160,7 @@
   ],
   "shapes": {
     "target": {
-      "comment": "至少要有 process 或 class 之一；客户区后台步骤还会精确匹配填写的 title。",
+      "comment": "至少要有 process 或 class 之一；客户区鼠标步骤还会精确匹配填写的 title。",
       "fields": [
         {
           "name": "process",
@@ -208,8 +208,8 @@
               "en": "screen"
             },
             "client": {
-              "zh": "客户区 · 后台",
-              "en": "client (background)"
+              "zh": "客户区",
+              "en": "client"
             }
           },
           "label": {
@@ -217,8 +217,8 @@
             "en": "space"
           },
           "help": {
-            "zh": "客户区（默认）：定向操作目标窗口，不移动系统光标。屏幕：操作桌面上的实际落点。",
-            "en": "client is window-relative (default) and needs a target; screen fires at this point with no window."
+            "zh": "客户区（默认）：目标在前台时使用系统鼠标，在后台时定向操作窗口。屏幕：操作桌面上的实际落点。",
+            "en": "Client coordinates are relative to the target. Mouse actions use the system pointer in the foreground and window messages or controls in the background. Screen coordinates use desktop pixels."
           }
         },
         {
@@ -260,8 +260,8 @@
           },
           "valueLabels": {
             "client": {
-              "zh": "客户区 · 后台",
-              "en": "client (background)"
+              "zh": "客户区",
+              "en": "client"
             },
             "window": {
               "zh": "整个窗口（含标题栏）",
@@ -399,10 +399,18 @@
           "min": 0,
           "max": 600000,
           "default": 2000,
-          "label": {
-            "zh": "最多等（毫秒）",
-            "en": "timeout ms"
-          }
+          "label": { "zh": "操作总超时（毫秒）", "en": "Operation timeout (ms)" },
+          "help": { "zh": "包含所有识字请求、确认和重试间隔。0 表示只取一次样，仍受单次等待超时限制。", "en": "Includes all reads, confirmations and retry intervals. Zero takes one sample, still bounded by the response timeout." }
+        },
+        {
+          "name": "attemptTimeoutMs",
+          "kind": "int",
+          "required": false,
+          "min": 1,
+          "max": 600000,
+          "default": 10000,
+          "label": { "zh": "单次等待超时（毫秒）", "en": "Response timeout (ms)" },
+          "help": { "zh": "每次识字等返回的上限。未按时返回就停止流程。", "en": "Stop the flow if one recognition request does not return in time." }
         },
         {
           "name": "intervalMs",
@@ -489,6 +497,16 @@
           "max": 20,
           "default": 1,
           "label": { "zh": "容错字符数", "en": "max errors" }
+        },
+        {
+          "name": "attemptTimeoutMs",
+          "kind": "int",
+          "required": false,
+          "min": 1,
+          "max": 600000,
+          "default": 10000,
+          "label": { "zh": "单次等待超时（毫秒）", "en": "Response timeout (ms)" },
+          "help": { "zh": "每次识字等返回的上限。未按时返回就停止流程。", "en": "Stop the flow if one recognition request does not return in time." }
         }
       ]
     }
@@ -1198,10 +1216,18 @@
           "min": 0,
           "max": 600000,
           "default": 5000,
-          "label": {
-            "zh": "最多等（毫秒）",
-            "en": "timeout ms"
-          }
+          "label": { "zh": "操作总超时（毫秒）", "en": "Operation timeout (ms)" },
+          "help": { "zh": "包含所有识字请求、确认和重试间隔。0 表示只取一次样，仍受单次等待超时限制。", "en": "Includes all reads, confirmations and retry intervals. Zero takes one sample, still bounded by the response timeout." }
+        },
+        {
+          "name": "attemptTimeoutMs",
+          "kind": "int",
+          "required": false,
+          "min": 1,
+          "max": 600000,
+          "default": 10000,
+          "label": { "zh": "单次等待超时（毫秒）", "en": "Response timeout (ms)" },
+          "help": { "zh": "每次识字等返回的上限。未按时返回就停止流程。", "en": "Stop the flow if one recognition request does not return in time." }
         },
         {
           "name": "intervalMs",
@@ -1314,10 +1340,18 @@
           "min": 0,
           "max": 600000,
           "default": 5000,
-          "label": {
-            "zh": "最多等（毫秒）",
-            "en": "timeout ms"
-          }
+          "label": { "zh": "操作总超时（毫秒）", "en": "Operation timeout (ms)" },
+          "help": { "zh": "包含所有识字请求、确认和重试间隔。0 表示只取一次样，仍受单次等待超时限制。", "en": "Includes all reads, confirmations and retry intervals. Zero takes one sample, still bounded by the response timeout." }
+        },
+        {
+          "name": "attemptTimeoutMs",
+          "kind": "int",
+          "required": false,
+          "min": 1,
+          "max": 600000,
+          "default": 10000,
+          "label": { "zh": "单次等待超时（毫秒）", "en": "Response timeout (ms)" },
+          "help": { "zh": "每次识字等返回的上限。未按时返回就停止流程。", "en": "Stop the flow if one recognition request does not return in time." }
         },
         {
           "name": "intervalMs",
@@ -1464,6 +1498,31 @@
             "zh": "容错字符数",
             "en": "max errors"
           }
+        },
+        {
+          "name": "timeoutMs",
+          "kind": "int",
+          "required": false,
+          "min": 0,
+          "max": 600000,
+          "default": 30000,
+          "label": { "zh": "操作总超时（毫秒）", "en": "Operation timeout (ms)" },
+          "help": { "zh": "包含所有识字请求、确认和重试间隔。0 表示只取一次样，仍受单次等待超时限制。", "en": "Includes all reads, confirmations and retry intervals. Zero takes one sample, still bounded by the response timeout." }
+        },
+        {
+          "name": "attemptTimeoutMs",
+          "kind": "int",
+          "required": false,
+          "min": 1,
+          "max": 600000,
+          "default": 10000,
+          "label": { "zh": "单次等待超时（毫秒）", "en": "Response timeout (ms)" },
+          "help": { "zh": "每次识字等返回的上限。未按时返回就停止流程。", "en": "Stop the flow if one recognition request does not return in time." }
+        },
+        {
+          "name": "intervalMs", "kind": "int", "required": false,
+          "min": 100, "max": 5000, "default": 250,
+          "label": { "zh": "每轮间隔（毫秒）", "en": "Retry interval (ms)" }
         }
       ]
     },

@@ -37,8 +37,7 @@ jobs:
       - name: Version single source
         run: pwsh -NoProfile -File tools/dev/check-version.ps1 -NoArtifact
 
-      # 打包能不能起来：单文件产物对 Windows App SDK / 单文件裁剪最敏感，
-      # 光"编译通过"不代表 exe 能跑。
+      # 验证发布后的 CLI 单文件确实能启动，不只检查编译结果。
       - name: Publish (framework-dependent single file)
         run: dotnet publish src/KeyMouse.Cli/KeyMouse.Cli.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o artifacts/cli --nologo
 

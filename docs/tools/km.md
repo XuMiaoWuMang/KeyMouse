@@ -6,7 +6,6 @@
 | --- | --- |
 | `.\km b` / `.\km ba` | 编译 CLI / 整个 .NET 解决方案 |
 | `.\km u` / `.\km ub` / `.\km ut` | 启动 Tauri 开发窗口 / 生成桌面 exe / 跑前端与 Rust 单测 |
-| `.\km e` | 构建旧 WinUI 编辑器；不是当前发布版界面的构建命令 |
 | `.\km tl` / `.\km t timeline` | 列出无桌面模块 / 只跑指定模块 |
 | `.\km d` / `.\km d -s` | 单文件 CLI / 自包含 CLI |
 | `.\km env` / `.\km docs` | 查看环境 / 检查文档 |

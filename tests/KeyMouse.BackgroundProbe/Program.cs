@@ -9,6 +9,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--client-replay", var engine]) return ClientReplay.Run(Path.GetFullPath(engine));
         if (args is ["--fixture"]) return Fixture.Run(false);
         if (args is ["--fixture", "--minimized"]) return Fixture.Run(true);
         if (args.Length != 0 && args is not ["--cli", _]) return 2;

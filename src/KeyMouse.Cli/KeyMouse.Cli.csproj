@@ -17,6 +17,8 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <InvariantGlobalization>true</InvariantGlobalization>
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <!-- 普通单文件 CLI 携带 ONNX 原生运行库。UIAccess 使用独立的受信任目录。 -->
+    <IncludeNativeLibrariesForSelfExtract Condition="'$(UIAccessFlavor)' != 'true'">true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(UIAccessFlavor)' == 'true'">

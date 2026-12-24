@@ -135,6 +135,7 @@ internal static class FlowRunner
         }
 
 
+        execution.ReleaseClientButtons();
         report.InjectedEvents = ExecutionMode.InjectedEvents;
         report.SuppressedEvents = ExecutionMode.SuppressedEvents;
         int exitCode = state.ExitCode;
@@ -556,58 +557,48 @@ internal static class FlowRunner
 
         WaitBefore(statement, state);
 
-        // A step may carry a precondition: run it only if that text is on screen in time.
-        // Skipping sends nothing, and failing is exit 3 for the same reason - the caller can
-        // retry without wondering whether half of something happened.
-        if (step.When is { } condition)
-        {
-            PollResult when = EvaluateWhen(step, condition, state.Options.DryRun, state.Options.AllowRestore, stepNo, state.Desktop);
-            if (!when.Found)
-            {
-                if ((condition.Else ?? "skip") == "fail")
-                {
-                    code = when.ExitCode;
-                    output = $"前提不成立（else=fail）：{when.Detail}";
-                    record.Attempts = 1;
-                    record.ExitCode = code;
-                    record.DurationMs = clock.ElapsedMilliseconds;
-                    record.Output = output;
-                    record.Command = description;
-                    state.Report.Commands.Add(record);
-                    Execution.StepFinished(stepNo, code, clock.ElapsedMilliseconds);
-                    state.Report.Failed++;
-                    state.ExitCode = code;
-                    state.Report.ExitCode = code;
-                    state.Report.StoppedAtLine = stepNo;
-                    HudEvent(state, hudId, state.ScopeId, "step", statement.Origin, hudIndex, description, "failed", code);
-                    return ControlSignal.Stop;
-                }
-
-                skipped = true;
-                code = 0;
-                output = $"前提不成立，已跳过：{when.Detail}";
-            }
-            else
-            {
-                skipped = false;
-                code = 0;
-                output = $"前提成立：{when.Detail}";
-            }
-        }
-        else
-        {
-            code = 0;
-            output = "";
-        }
-
         long injectedBefore = ExecutionMode.InjectedEvents;
-        while (!skipped)
+        bool mustStop = false;
+        (int, string) RunAttempts()
         {
-            attempt++;
-            (code, output) = RunStep(statement, step, state.Options, state.Execute, stepNo, frame, state);
-            if (code == 0 || attempt > state.Options.Retry || !ScriptRunner.IsRetryable(code)) break;
-            CommandOutput.Out.WriteLine($"  [{stepNo,3}] 第 {attempt} 次重试（退出码 {code} 可重试，等 {state.Options.RetryDelayMs} ms）");
-            Thread.Sleep(state.Options.RetryDelayMs);
+            if (step.When is { } condition)
+            {
+                PollResult when = EvaluateWhen(step, condition, state.Options.DryRun, state.Options.AllowRestore, stepNo, state.Desktop);
+                if (!when.Found)
+                {
+                    if (condition.Else == "fail")
+                    {
+                        mustStop = true;
+                        attempt = 1;
+                        return (when.ExitCode, $"前提不成立（else=fail）：{when.Detail}");
+                    }
+                    skipped = true;
+                    return (0, $"前提不成立，已跳过：{when.Detail}");
+                }
+            }
+
+            // Keep the original operation deadline even if an unsent click is retried by --retry.
+            TextRecognitionWait? recognition = step.Type is "wait-text" or "click-text" or "read-text"
+                ? new(Number(step, "timeoutMs", 5000), Number(step, "attemptTimeoutMs", TextRecognitionWait.DefaultAttemptMs), stepNo) : null;
+            while (true)
+            {
+                attempt++;
+                var result = RunStep(statement, step, state.Options, state.Execute, stepNo, frame, state, recognition);
+                if (result.ExitCode == 0 || attempt > state.Options.Retry || !ScriptRunner.IsRetryable(result.ExitCode) ||
+                    ExecutionMode.InjectedEvents != injectedBefore) return result;
+                CommandOutput.Out.WriteLine($"  [{stepNo,3}] 第 {attempt} 次重试（退出码 {result.ExitCode} 可重试，等 {state.Options.RetryDelayMs} ms）");
+                if (recognition is null) Thread.Sleep(state.Options.RetryDelayMs);
+                else if (!recognition.RetryAfter(state.Options.RetryDelayMs))
+                    throw new TextRecognitionTimeout($"{recognition.Limit}，未重试：{result.Output}");
+            }
+        }
+
+        try { (code, output) = RunAttempts(); }
+        catch (TextRecognitionTimeout ex)
+        {
+            mustStop = true;
+            attempt = Math.Max(1, attempt);
+            (code, output) = (ex.Code, ex.Message);
         }
 
         clock.Stop();
@@ -639,7 +630,7 @@ internal static class FlowRunner
         }
 
         state.Report.Failed++;
-        if (!state.Options.KeepGoing)
+        if (mustStop || !state.Options.KeepGoing)
         {
             state.ExitCode = code;
             state.Report.ExitCode = code;
@@ -705,7 +696,7 @@ internal static class FlowRunner
 
     private static (int ExitCode, string Output) RunStep(
         StepStatement statement, FlowStep step, ScriptOptions options, ExecuteFlowCommand execute,
-        int stepIndex, VariableFrame frame, RunState state)
+        int stepIndex, VariableFrame frame, RunState state, TextRecognitionWait? recognition)
     {
         switch (step.Type)
         {
@@ -738,13 +729,13 @@ internal static class FlowRunner
                 return WaitWindow(step, options, state.Desktop);
 
             case "wait-text":
-                return WaitText(step, options, stepIndex, state);
+                return WaitText(step, options, state, recognition!);
 
             case "click-text":
-                return ClickText(step, options, execute, stepIndex, state);
+                return ClickText(step, options, execute, state, recognition!);
 
             case "read-text":
-                return ReadText(step, options, stepIndex, frame, state);
+                return ReadText(step, options, frame, state, recognition!);
 
             default:
                 return CommandOutput.Capture(() => execute(step, options.AllowRestore));
@@ -847,28 +838,21 @@ internal static class FlowRunner
                 return FlowValue.Bool(true);
             }
 
-            Execution.BetweenSteps(_stepIndex);
-            WindowResolution? windowRead = null;
-            if (!screenSpace)
+            var wait = new TextRecognitionWait(0,
+                ShapeNumber("probe", _probe.AttemptTimeoutMs, "attemptTimeoutMs", TextRecognitionWait.DefaultAttemptMs), _stepIndex);
+            try
             {
-                windowRead = (windowSpace ? _state.Desktop.Resolve(selector, _state.Options.AllowRestore) : _state.Desktop.ResolveClient(selector));
-                if (windowRead.Usable.Count == 0)
+                var sample = wait.Sample(_state.Desktop, selector, region, _state.Options.AllowRestore);
+                if (sample is null)
                 {
                     _state.LastDetail = $"目标窗口不可用（{selector.Describe()}）";
                     return FlowValue.Bool(false);
                 }
-            }
-
-            try
-            {
-                string read = screenSpace
-                    ? _state.Desktop.Read(null,false,(x, y, width, height)).Text
-                    : _state.Desktop.Read(windowRead!.Usable[0], windowSpace, (x, y, width, height)).Text;
-                bool found = TextPredicate.Matches(read, needle, mode, errors, out string why);
+                bool found = TextPredicate.Matches(sample.Text, needle, mode, errors, out string why);
                 _state.LastDetail = found ? $"text(\"{needle}\") 成立" : why;
                 return FlowValue.Bool(found);
             }
-            catch (CommandFailure ex)
+            catch (CommandFailure ex) when (ex is not TextRecognitionTimeout && ex.Code != 7)
             {
                 _state.LastDetail = ex.Message;
                 return FlowValue.Bool(false);
@@ -917,85 +901,23 @@ internal static class FlowRunner
     // ------------------------------------------------------------------ one action
 
     /// <summary>
-    /// Reads a region once and stores what was read in a variable, so a flow can carry data from one
+    /// Reads a region until text is available, so a flow can carry data from one
     /// step to the next ("read the total, then type it somewhere else"). With `text` given it stores
     /// the matched piece instead of the whole line - the same locator `--find` uses.
     /// </summary>
     private static (int ExitCode, string Output) ReadText(
-        FlowStep step, ScriptOptions options, int stepIndex, VariableFrame frame, RunState state)
+        FlowStep step, ScriptOptions options, VariableFrame frame, RunState state, TextRecognitionWait recognition)
     {
-        bool screenSpace = step.Region!.Space == FlowSpace.Screen;
-        WindowSelector selector = CommandTarget.SelectorOf(step.Target);
-        if (!screenSpace && !HasSelector(selector))
-            return (2, "read-text 的 region 不是 screen 时需要 target（至少给 process 或 class；屏幕区域可以留空）");
+        PollResult result = PollStep(step, options, state.Desktop, recognition);
+        if (!result.Found) return (result.ExitCode, result.Detail);
+        if (options.DryRun) return (0, $"（dry-run）会把 {step.Into} 设成读到的内容（区域已校验）");
 
-        if (options.DryRun)
-        {
-            if (screenSpace)
-            {
-                try
-                {
-                    state.Desktop.Validate(null,false,step.Region.Rect());
-                }
-                catch (ArgumentException ex)
-                {
-                    return (2, ex.Message);
-                }
-                return (0, $"（dry-run）会把 {step.Into} 设成屏幕区域读到的内容（区域已校验）");
-            }
-
-            var dry = (step.Region.Space == FlowSpace.Client ? state.Desktop.ResolveClient(selector) : state.Desktop.Resolve(selector, options.AllowRestore));
-            if (dry.Usable.Count == 0) return (4, $"（dry-run）目标窗口现在不可用：{selector.Describe()}");
-            try
-            {
-                state.Desktop.Validate(dry.Usable[0], step.Region.Space == FlowSpace.Window, step.Region.Rect());
-            }
-            catch (ArgumentException ex)
-            {
-                return (2, ex.Message);
-            }
-            return (0, $"（dry-run）会把 {step.Into} 设成读到的内容（区域已校验）");
-        }
-
-        try
-        {
-            (string Text, double? Confidence, LineInfo[] Lines) read;
-            if (screenSpace)
-            {
-                read = state.Desktop.Read(null,false,step.Region.Rect());
-            }
-            else
-            {
-                var resolution = step.Region.Space == FlowSpace.Client ? state.Desktop.ResolveClient(selector) : state.Desktop.Resolve(selector, options.AllowRestore);
-                if (resolution.Usable.Count == 0) return (4, $"目标窗口现在不可用：{selector.Describe()}");
-                read = state.Desktop.Read(resolution.Usable[0], step.Region.Space == FlowSpace.Window, step.Region.Rect());
-            }
-
-            var (text, confidence, lines) = read;
-            string value = text;
-            if (!string.IsNullOrEmpty(step.Text))
-            {
-                TextMatch? match = TextLocator.Find(lines, step.Text!, step.Match ?? TextPredicate.Contains,
-                    Number(step, "maxErrors", 1));
-                if (match is null)
-                {
-                    Remember(state, false, step.Text, text);
-                    return (3, $"没找到「{step.Text}」（读到「{text}」）——{step.Into} 没被改动");
-                }
-                value = match.Matched;
-            }
-
-            frame.SetText(step.Into!, value);
-            Remember(state, true, step.Text, value);
-            return (0, $"{step.Into} = 「{value}」" + (confidence is double c ? $"（置信度 {c:0.0}）" : ""));
-        }
-        catch (CommandFailure ex)
-        {
-            Remember(state, false, step.Text, state.LastText);
-            return (ex.Code, ex.Message);
-        }
+        string value = result.Match?.Matched ?? result.LastText;
+        recognition.CheckOperation();
+        frame.SetText(step.Into!, value);
+        Remember(state, true, step.Text, value);
+        return (0, $"{step.Into} = 「{value}」" + (result.Confidence is double c ? $"（置信度 {c:0.0}）" : ""));
     }
-
 
     /// <summary>The one place that updates `last` / `found()`: a screen read is the only thing that does.</summary>
     private static void Remember(RunState state, bool found, string? needle, string text)
@@ -1045,14 +967,14 @@ internal static class FlowRunner
     /// region size), which is why the default interval is short and the timeout is the caller's
     /// statement of patience.
     ///
-    /// `wait-text`, `click-text` and `when` all run through this one loop, so "did I see it" cannot
-    /// mean three slightly different things.
+    /// Waiting, clicking, reading into a variable and step preconditions share this loop.
     /// </summary>
     private static PollResult PollForText(
-        WindowSelector selector, FlowRegion region, string expected, string mode, int maxErrors,
-        int timeoutMs, int intervalMs, int confirm, bool dryRun, bool allowRestore, int stepIndex, IFlowDesktop desktop)
+        WindowSelector selector, FlowRegion region, string? expected, string mode, int maxErrors,
+        TextRecognitionWait wait, int intervalMs, int confirm, bool dryRun, bool allowRestore, IFlowDesktop desktop,
+        bool condition = false)
     {
-        // 区域可以落在客户区、整个窗口（标题栏那类），或屏幕绝对坐标。三种引擎都支持。
+        // 区域可以落在客户区、整个窗口（标题栏那类），或屏幕绝对坐标。
         bool windowSpace = region.Space == FlowSpace.Window;
         bool screenSpace = region.Space == FlowSpace.Screen;
         if (screenSpace)
@@ -1072,7 +994,7 @@ internal static class FlowRunner
         {
             if (screenSpace)
                 return new PollResult(true, null, 0,
-                    $"（dry-run）会等「{expected}」最多 {timeoutMs} ms（屏幕区域，匹配方式 {mode}）", "");
+                    $"（dry-run）会读屏幕区域，{wait.Description}（匹配方式 {mode}）", "");
 
             // No engine call in a dry run: resolve the window and check the rectangle, which is what a
             // dry run can honestly verify about a condition.
@@ -1088,117 +1010,85 @@ internal static class FlowRunner
                 return new PollResult(false, null, 2, ex.Message, "");
             }
             return new PollResult(true, null, 0,
-                $"（dry-run）会等「{expected}」最多 {timeoutMs} ms（匹配方式 {mode}）", "");
+                $"（dry-run）会读取目标区域，{wait.Description}（匹配方式 {mode}）", "");
         }
 
-        var clock = Stopwatch.StartNew();
         int consecutive = 0;
-        string lastText = "";
-        string lastDetail = "还没有读到东西";
-        string confirmedText = "";
-
-        WindowInfo? readWindow = null;
-        bool TryRead(out string text, out LineInfo[] lines, out string why)
+        string lastText = "", lastDetail = "还没有读到东西", confirmedText = "";
+        WindowInfo? previousWindow = null;
+        bool readError;
+        do
         {
-            text = "";
-            lines = [];
-            why = "";
+            readError = false;
+            TextSample? sample;
             try
             {
-                if (screenSpace)
-                {
-                    var (sawText, _, sawLines) = desktop.Read(null,false,region.Rect());
-                    text = sawText;
-                    lines = sawLines;
-                    return true;
-                }
-
-                var resolution = windowSpace ? desktop.Resolve(selector, allowRestore) : desktop.ResolveClient(selector);
-                if (resolution.Usable.Count == 0)
-                {
-                    why = $"目标窗口不可用（{selector.Describe()}）";
-                    return false;
-                }
-                var found = resolution.Usable[0];
-                if (readWindow != null && (found.Handle != readWindow.Handle || found.ProcessId != readWindow.ProcessId)) consecutive = 0;
-                readWindow = found;
-                var (windowText, _, windowLines) = desktop.Read(found, windowSpace, region.Rect());
-                text = windowText;
-                lines = windowLines;
-                return true;
+                sample = wait.Sample(desktop, selector, region, allowRestore);
             }
-            catch (CommandFailure ex)
-            {
-                // A capture that fails (window vanished, region clipped) is a reason to keep
-                // polling until the timeout: that is exactly what a wait is for.
-                why = ex.Message;
-                return false;
-            }
-        }
-
-        while (true)
-        {
-            // A long wait has to be cancellable (and pausable) like any other step.
-            Execution.BetweenSteps(stepIndex);
-
-            if (!TryRead(out string text, out LineInfo[] lines, out string why))
+            catch (CommandFailure ex) when (ex is not TextRecognitionTimeout && ex.Code is 3 or 4 or 6)
             {
                 consecutive = 0;
-                lastDetail = why;
+                lastDetail = ex.Message;
+                readError = true;
+                continue;
+            }
+
+            if (sample is null)
+            {
+                consecutive = 0;
+                lastDetail = $"目标窗口不可用（{selector.Describe()}）";
+                if (expected is null) return new(false, null, 4, lastDetail, "");
+                readError = true;
+                continue;
+            }
+            if (previousWindow?.Handle != sample.Window?.Handle || previousWindow?.ProcessId != sample.Window?.ProcessId)
+                consecutive = 0;
+            previousWindow = sample.Window;
+            lastText = sample.Text;
+            if (expected is null)
+            {
+                if (!string.IsNullOrWhiteSpace(lastText))
+                    return new(true, null, 0, "读取完成", lastText, sample.Window, sample.Confidence);
+                lastDetail = "区域内没有文字";
+                continue;
+            }
+
+            TextMatch? match = TextLocator.Find(sample.Lines, expected, mode, maxErrors);
+            if (match is not null)
+            {
+                consecutive = lastText == confirmedText ? consecutive + 1 : 1;
+                confirmedText = lastText;
+                lastDetail = $"第 {consecutive}/{confirm} 次确认「{lastText}」";
+                if (consecutive >= confirm)
+                {
+                    wait.CheckOperation();
+                    return new(true, match, 0, $"等到「{match.Matched}」（{wait.ElapsedMs} ms，连续 {consecutive} 次确认）",
+                        lastText, sample.Window, sample.Confidence);
+                }
             }
             else
             {
-                lastText = text;
-                TextMatch? match = TextLocator.Find(lines, expected, mode, maxErrors);
-                if (match is not null)
-                {
-                    if (text == confirmedText)
-                    {
-                        consecutive++;
-                    }
-                    else
-                    {
-                        confirmedText = text;
-                        consecutive = 1;
-                    }
-                    lastDetail = $"第 {consecutive}/{confirm} 次确认「{text}」";
-                    if (consecutive >= confirm)
-                    {
-                        return new PollResult(true, match, 0,
-                            $"等到「{match.Matched}」（{clock.ElapsedMilliseconds} ms，" +
-                            $"连续 {consecutive} 次读到同一段文字）", lastText, readWindow);
-                    }
-                }
-                else
-                {
-                    consecutive = 0;
-                    confirmedText = "";
-                    lastDetail = TextPredicate.Matches(text, expected, mode, maxErrors, out string whyText)
-                        ? whyText
-                        : $"读到「{text}」，没找到「{expected}」";
-                }
+                consecutive = 0;
+                lastDetail = $"读到「{lastText}」，没找到「{expected}」";
             }
+        } while (wait.RetryAfter(intervalMs));
 
-            if (clock.ElapsedMilliseconds >= timeoutMs)
-            {
-                return new PollResult(false, null, 3,
-                    $"等了 {timeoutMs} ms 没等到「{expected}」：{lastDetail}" +
-                    (lastText.Length > 0 ? $"（最后读到「{lastText}」）" : ""), lastText);
-            }
-            if (intervalMs > 0) Thread.Sleep(intervalMs);
-        }
+        string detail = $"{wait.Limit}，未等到{(expected is null ? "可读取的文字" : $"「{expected}」")}：{lastDetail}";
+        // A flow condition may skip after a completed negative observation, never after a failed or unanswered request.
+        if (condition && !readError) return new(false, null, 3, detail, lastText);
+        throw new TextRecognitionTimeout(detail);
     }
 
-    internal sealed record PollResult(bool Found, TextMatch? Match, int ExitCode, string Detail, string LastText, WindowInfo? Window = null);
+    private sealed record PollResult(bool Found, TextMatch? Match, int ExitCode, string Detail, string LastText,
+        WindowInfo? Window = null, double? Confidence = null);
 
     private static bool HasSelector(WindowSelector selector) =>
         selector.ProcessName is not null || selector.ClassName is not null;
 
-    private static PollResult PollStep(FlowStep step, bool dryRun, bool allowRestore, int stepIndex, IFlowDesktop desktop) => PollForText(
-        CommandTarget.SelectorOf(step.Target), step.Region!, step.Text ?? "",
-        step.Match ?? TextPredicate.Contains, Number(step, "maxErrors", 1),
-        Number(step, "timeoutMs", 5000), Number(step, "intervalMs", 200),
-        Number(step, "confirm", 2), dryRun, allowRestore, stepIndex, desktop);
+    private static PollResult PollStep(FlowStep step, ScriptOptions options, IFlowDesktop desktop, TextRecognitionWait wait) => PollForText(
+        CommandTarget.SelectorOf(step.Target), step.Region!, step.Type == "read-text" && string.IsNullOrEmpty(step.Text) ? null : step.Text,
+        step.Match ?? TextPredicate.Contains, Number(step, "maxErrors", 1), wait, Number(step, "intervalMs", 200),
+        step.Type == "read-text" ? 1 : Number(step, "confirm", 2), options.DryRun, options.AllowRestore, desktop);
 
     private static void WaitBefore(FlowStatement statement, RunState state)
     {
@@ -1231,15 +1121,19 @@ internal static class FlowRunner
     }
 
     private static (int ExitCode, string Output) WaitText(
-        FlowStep step, ScriptOptions options, int stepIndex, RunState state)
+        FlowStep step, ScriptOptions options, RunState state, TextRecognitionWait recognition)
     {
         WindowSelector selector = CommandTarget.SelectorOf(step.Target);
         if (step.Region!.Space != FlowSpace.Screen && !HasSelector(selector))
             return (2, "wait-text 的 region 不是 screen 时需要 target（至少给 process 或 class；屏幕区域可以留空）");
 
-        PollResult poll = PollStep(step, options.DryRun, options.AllowRestore, stepIndex,state.Desktop);
-        if (!options.DryRun) Remember(state, poll.Found, step.Text, poll.Match?.Matched ?? poll.LastText);
-        return poll.ExitCode == 0 ? (0, poll.Detail) : (poll.ExitCode, poll.Detail);
+        PollResult poll = PollStep(step, options, state.Desktop, recognition);
+        if (!options.DryRun && poll.Found)
+        {
+            recognition.CheckOperation();
+            Remember(state, true, step.Text, poll.Match?.Matched ?? poll.LastText);
+        }
+        return (poll.ExitCode, poll.Detail);
     }
 
     /// <summary>
@@ -1249,23 +1143,19 @@ internal static class FlowRunner
     /// where it is.
     /// </summary>
     private static (int ExitCode, string Output) ClickText(
-        FlowStep step, ScriptOptions options, ExecuteFlowCommand execute, int stepIndex, RunState state)
+        FlowStep step, ScriptOptions options, ExecuteFlowCommand execute, RunState state, TextRecognitionWait recognition)
     {
         WindowSelector selector = CommandTarget.SelectorOf(step.Target);
         if (step.Region!.Space != FlowSpace.Screen && !HasSelector(selector))
             return (2, "click-text 的 region 不是 screen 时需要 target（至少给 process 或 class；屏幕区域可以留空）");
 
-        PollResult poll = PollStep(step, options.DryRun, options.AllowRestore, stepIndex,state.Desktop);
+        PollResult poll = PollStep(step, options, state.Desktop, recognition);
         if (!poll.Found) return (poll.ExitCode, poll.Detail);
         if (poll.Match is null)
         {
             // dry run: the rectangle was validated, nothing was read and nothing is clicked.
             return (0, poll.Detail);
         }
-
-        // The read succeeded before the click; last/found() should describe the read, not whether
-        // the click itself landed.
-        Remember(state, true, step.Text, poll.Match.Matched);
 
         FlowRegion region = step.Region!;
         int x = region.X + poll.Match.Rect[0] + poll.Match.Rect[2] / 2;
@@ -1278,10 +1168,8 @@ internal static class FlowRunner
         bool absolute = screenSpace || region.Space == FlowSpace.Window;
         if (region.Space == FlowSpace.Window)
         {
-            var target = state.Desktop.Resolve(selector, options.AllowRestore);
-            if (target.Usable.Count == 0)
-                return (4, $"要点的窗口现在不可用：{selector.Describe()}");
-            if (state.Desktop.WindowOrigin(target.Usable[0]) is not { } origin)
+            // Convert against the same window we actually sampled, never a replacement match.
+            if (poll.Window is null || state.Desktop.WindowOrigin(poll.Window) is not { } origin)
                 return (4, "窗口矩形读不出来——没有发出任何点击");
             x += origin.X;
             y += origin.Y;
@@ -1289,6 +1177,8 @@ internal static class FlowRunner
 
         var click = new FlowStep { Type = "click", ReadWindow = poll.Window?.Handle ?? 0, ReadPid = poll.Window?.ProcessId ?? 0, Button = step.Button, Target = screenSpace ? null : step.Target,
             At = new FlowPoint { Space = absolute ? FlowSpace.Screen : FlowSpace.Client, X = x, Y = y } };
+        recognition.CheckOperation();
+        Remember(state, true, step.Text, poll.Match.Matched);
         var (exitCode, output) = CommandOutput.Capture(() => execute(click, options.AllowRestore));
         return (exitCode, $"「{poll.Match.Matched}」在{(absolute ? "屏幕" : "客户区")} {x},{y}（框 {poll.Match.Rect[0]},{poll.Match.Rect[1]} " +
                           $"{poll.Match.Rect[2]}x{poll.Match.Rect[3]}，置信度 {poll.Match.Confidence:0.0}）→ " +
@@ -1304,8 +1194,10 @@ internal static class FlowRunner
         PollForText(
             CommandTarget.SelectorOf(condition.Target ?? step.Target), condition.Region!, condition.Text ?? "",
             condition.Match ?? TextPredicate.Contains, ShapeNumber("when", condition.MaxErrors, "maxErrors", 1),
-            ShapeNumber("when", condition.TimeoutMs, "timeoutMs", 2000), ShapeNumber("when", condition.IntervalMs, "intervalMs", 200),
-            ShapeNumber("when", condition.Confirm, "confirm", 2), dryRun, allowRestore, stepIndex, desktop);
+            new TextRecognitionWait(ShapeNumber("when", condition.TimeoutMs, "timeoutMs", 2000),
+                ShapeNumber("when", condition.AttemptTimeoutMs, "attemptTimeoutMs", TextRecognitionWait.DefaultAttemptMs), stepIndex),
+            ShapeNumber("when", condition.IntervalMs, "intervalMs", 200), ShapeNumber("when", condition.Confirm, "confirm", 2),
+            dryRun, allowRestore, desktop, condition: true);
 
     /// <summary>
     /// 一个数字字段的取值：没填就用契约的默认值，填了也按契约夹进范围。
@@ -1319,6 +1211,7 @@ internal static class FlowRunner
         {
             "ms" => step.Ms,
             "timeoutMs" => step.TimeoutMs,
+            "attemptTimeoutMs" => step.AttemptTimeoutMs,
             "intervalMs" => step.IntervalMs,
             "maxErrors" => step.MaxErrors,
             "confirm" => step.Confirm,

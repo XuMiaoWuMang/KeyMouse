@@ -15,4 +15,14 @@ pwsh tools/dev/editor-ui.ps1 test
 pwsh tools/dev/editor-ui.ps1 package
 ```
 
-`build` 只产生静态资源。端到端排查先确认 `runtime_info` 实际选中了哪个 CLI；Tauri 命令名和数据走向见[IPC 参考](../reference/editor-ipc.md)。WinUI 是不同宿主，不能把它的管道模型用于解释 Tauri 行为。背景见 [ADR 0001](adr/0001-editor-shell-tauri.md)。
+`build` 只产生静态资源。端到端排查先确认 `runtime_info` 实际选中了哪个 CLI；Tauri 命令名和数据走向见[IPC 参考](../reference/editor-ipc.md)。背景见 [ADR 0001](adr/0001-editor-shell-tauri.md)。
+
+## 开发构建占空间时
+
+`src-tauri/target/debug/` 不是待发布的编辑器。`incremental/` 缓存局部重编所需的数据，`deps/` 存放已编译的依赖与调试符号，`build/` 存放依赖的构建脚本及输出。发布配置里的 `strip` 和 LTO 不会缩小这些开发产物。
+
+如果更需要磁盘空间而不是下次的编译速度，可先退出编辑器开发模式和 Cargo，再从仓库根目录只清理开发构建：
+
+```powershell
+cargo clean --profile dev --manifest-path .\src\KeyMouse.EditorUI\src-tauri\Cargo.toml
+```

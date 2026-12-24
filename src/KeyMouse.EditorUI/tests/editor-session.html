@@ -5,30 +5,81 @@
   import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
   import { emit } from '@tauri-apps/api/event';
   mockWindows('main');
-  const files = ['A', 'B', 'C', 'Large'].map(id => `${id}\\flow.json`);
-  window.fixture = { reads: [], released: [], unexpected: [], recordings: [], deferred: null, runStarted: false,
-    crash: () => emit('shell://run-exit', { code: null, cancelled: false }) };
+  const files = ['A', 'B', 'C', 'Large', 'Recognition', 'Recognition'].map(id => `${id}\\flow.json`);
+  const recognition = { format:'keymouse-flow', version:1, steps:['wait-text','click-text','read-text'].map(type => ({
+    type, text:'OK', region:{space:'screen', x:1, y:1, width:80, height:40}, ...(type === 'read-text' ? {into:'answer'} : {})
+  })) };
+  const largeSteps = [...Array.from({length:497}, (_, i) => ({type:'sleep', ms:i})), {
+    type:'if', cond:'false', steps:[{type:'sleep', ms:1}],
+    else:[{type:'assert', cond:'1 == 2', message:'计数与预期不符'}]
+  }];
+  const failedReport = JSON.stringify({commands:[{
+    index:498, origin:'498.e1', command:'确认 1 == 2', exitCode:3, output:'计数与预期不符'
+  }]});
+  window.fixture = { windowActions: [], reads: [], released: [], unexpected: [], recordings: [], deferred: null, runCount: 0, runReport: '',
+    maximized: false, confirmClose: true, closed: 0, hidden: false, discardPrompts: 0,
+    prefs: JSON.parse(sessionStorage.getItem('close-prefs') || '{"action":"tray","ask":true}'),
+    setPrefs(value) { fixture.prefs = value; sessionStorage.setItem('close-prefs', JSON.stringify(value)); },
+    requestClose: () => emit('tauri://close-requested'),
+    trayQuit: () => { fixture.hidden = false; return emit('shell://quit-requested'); },
+    resizeWindow: value => {
+      fixture.maximized = value;
+      return emit('tauri://resize', {width: innerWidth, height: innerHeight});
+    },
+    crash: () => emit('shell://run-exit', { code: null, cancelled: false }),
+    failRun: async () => {
+      fixture.runReport = failedReport;
+      await emit('shell://run-output', {stream:'out', line:'  [498/500] exit 3   确认 1 == 2  <- 计数与预期不符'});
+      return emit('shell://run-exit', {code:3, cancelled:false});
+    } };
   const revoke = URL.revokeObjectURL.bind(URL);
   URL.revokeObjectURL = url => { fixture.released.push(url); revoke(url); };
   mockIPC(async (cmd, args) => {
+    if (['plugin:window|minimize','plugin:window|hide','plugin:window|unminimize'].includes(cmd)) fixture.windowActions.push(cmd.split('|')[1]);
     switch (cmd) {
-      case 'theme': return 'paper';
+      case 'theme': return fixture.theme ?? 'paper';
+      case 'theme_options': return ['paper', 'kraft', 'night'];
+      case 'save_theme': return fixture.theme = args.id;
       case 'runtime_info': return { environment: 'development', initialPath: null, cliPath: 'KeyMouse.exe' };
       case 'long_press_ms': return 500;
       case 'flow_schema': return { json: window.fixtureSchema };
       case 'remember_recent': case 'recent_files': case 'load_sections': return [];
       case 'save_sections': return args.sections;
-      case 'set_dirty': case 'show_hud': case 'hide_hud': case 'plugin:window|set_title':
+      case 'close_preferences': return { ...fixture.prefs };
+      case 'save_close_preferences':
+        if (fixture.failNextPrefs) { fixture.failNextPrefs = false; throw Error('无法保存关闭设置'); }
+        fixture.setPrefs(args.preferences); return;
+      case 'plugin:window|is_visible': return !fixture.hidden;
+      case 'plugin:window|is_maximized': return fixture.maximized;
+      case 'plugin:window|toggle_maximize': return fixture.resizeWindow(!fixture.maximized);
+      case 'plugin:window|close':
+        fixture.windowActions.push('close');
+        return fixture.requestClose();
+      case 'apply_window_close':
+        if (args.action === 'tray' && fixture.failNextTray) { fixture.failNextTray = false; throw Error('无法创建托盘图标'); }
+        if (args.remember) fixture.setPrefs({action:args.action, ask:false});
+        if (args.action === 'tray') fixture.hidden = true;
+        else fixture.closed++;
+        return;
+      case 'show_hud': case 'hide_hud': case 'plugin:window|set_title':
+      case 'plugin:window|minimize':
       case 'plugin:window|hide': case 'plugin:window|show': case 'plugin:window|unminimize':
       case 'plugin:window|set_focus': return;
-      case 'run_flow': fixture.runStarted = true; return;
+      case 'run_flow': fixture.runCount++; fixture.runReport = ''; return;
+      case 'validate_flow': fixture.runReport = failedReport; return {code:3, cancelled:false};
       case 'plugin:dialog|save': return 'recording.json';
       case 'record_flow': case 'record_flow_elevated': fixture.recordings.push([cmd, args.mode]); return;
-      case 'read_run_report': return '';
-      case 'plugin:dialog|message': return args.buttons.OkCancelCustom[0];
+      case 'read_run_report': return fixture.runReport;
+      case 'plugin:dialog|message':
+        if (args.title === '还没保存') fixture.discardPrompts++;
+        return args.buttons.OkCancelCustom[fixture.confirmClose ? 0 : 1];
       case 'plugin:dialog|open': return files.shift();
-      case 'open_flow': return { path: args.path, json: { format: 'keymouse-flow', version: 1,
-        steps: args.path.startsWith('Large') ? Array.from({length:500}, (_, i) => ({type:'sleep', ms:i})) : [{type:'sleep', ms:20, shot:'shot.png'}] } };
+      case 'save_flow': fixture.saved = {path: args.path, json: JSON.parse(args.text)}; return;
+      case 'open_flow':
+        if (args.path === fixture.saved?.path) return structuredClone(fixture.saved);
+        if (args.path.startsWith('Recognition')) return { path: args.path, json: structuredClone(recognition) };
+        return { path: args.path, json: { format: 'keymouse-flow', version: 1,
+        steps: args.path.startsWith('Large') ? structuredClone(largeSteps) : [{type:'sleep', ms:20, shot:'shot.png'}] } };
       case 'read_shot': {
         fixture.reads.push(args.flowPath);
         if (args.flowPath === 'B\\flow.json') await new Promise(resolve => { fixture.deferred = resolve; });

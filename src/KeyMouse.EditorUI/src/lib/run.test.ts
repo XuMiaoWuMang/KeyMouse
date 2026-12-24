@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { firstFailure, firstLine, resultsFromReport, runConclusion, runHint, runIsBad } from './run';
+import { firstFailure, firstLine, firstReportFailure, resultsFromReport, runConclusion, runHint, runIsBad } from './run';
 
 describe('runConclusion', () => {
   it('被停止掐掉的不算失败', () => {
@@ -118,6 +118,35 @@ describe('firstLine', () => {
     expect(firstLine('错误：没有窗口匹配 --process HYP\n\n当前可见的窗口：…')).toBe('没有窗口匹配 --process HYP');
     expect(firstLine('   ')).toBe('');
   });
+});
+
+describe('firstReportFailure', () => {
+  it('保留执行顺序，跳过和取消不算失败，稍后的成功不会盖掉前一次失败', () => {
+    const report = JSON.stringify({ commands: [
+      { origin: '2', skipped: true, exitCode: 3 },
+      { origin: '2.1', exitCode: 7 },
+      { origin: '3.e1', exitCode: 4, output: '错误：目标窗口已最小化\n其他细节' },
+      { origin: '3.e1', exitCode: 0 },
+      { origin: '1', exitCode: 3, command: '另一次失败' },
+    ] });
+    expect(firstReportFailure(report)).toEqual({ origin: '3.e1', code: 4, reason: '目标窗口已最小化' });
+  });
+
+  it('只认带有效来源的失败，以命令描述补全没有输出的原因', () => {
+    const report = JSON.stringify({ commands: [
+      null,
+      { index: 1, exitCode: 2 },
+      { origin: '1.01', exitCode: 3 },
+      { origin: '2', exitCode: '4' },
+      { origin: '2.1', exitCode: 5, command: '切换窗口' },
+    ] });
+    expect(firstReportFailure(report)).toEqual({ origin: '2.1', code: 5, reason: '切换窗口' });
+  });
+
+  it.each(['', '{ not json', 'null', '{"commands":[null,{"index":1,"exitCode":4}]}'])(
+    '没有可定位的失败时返回空：%s',
+    (text) => expect(firstReportFailure(text)).toBeNull(),
+  );
 });
 
 describe('firstFailure', () => {

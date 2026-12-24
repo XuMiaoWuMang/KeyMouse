@@ -33,9 +33,9 @@
 | `keyup` | `combo` | `target` |
 | `sleep` | — | `ms` |
 | `wait-window` | `target` | `timeoutMs`、`intervalMs` |
-| `wait-text` | `region`、`text` | `target`、`match`、`maxErrors`、`timeoutMs`、`intervalMs`、`confirm` |
-| `click-text` | `region`、`text` | `target`、`match`、`maxErrors`、`timeoutMs`、`intervalMs`、`confirm`、`button` |
-| `read-text` | `region`、`into` | `target`、`text`、`match`、`maxErrors` |
+| `wait-text` | `region`、`text` | `target`、`match`、`maxErrors`、`attemptTimeoutMs`、`timeoutMs`、`intervalMs`、`confirm` |
+| `click-text` | `region`、`text` | `target`、`match`、`maxErrors`、`attemptTimeoutMs`、`timeoutMs`、`intervalMs`、`confirm`、`button` |
+| `read-text` | `region`、`into` | `target`、`text`、`match`、`maxErrors`、`attemptTimeoutMs`、`timeoutMs`、`intervalMs` |
 | `repeat` | `times`、`steps` | — |
 | `foreach` | `in`、`steps` | — |
 | `call` | `flow` | `vars`、`export` |
@@ -51,11 +51,23 @@
 | `mousehold` | `ms`、`button` | `at`、`target` |
 | `keyhold` | `combo`、`ms` | `target` |
 
+## 识字步骤的两个时限
+
+```json
+{"type":"wait-text","text":"处理完成","region":{"space":"screen","x":100,"y":100,"width":240,"height":60},"attemptTimeoutMs":10000,"timeoutMs":30000,"intervalMs":500,"confirm":2}
+```
+
+`attemptTimeoutMs`（1～600000 毫秒，默认 10000）限制一次截图和识别。`timeoutMs`（0～600000 毫秒）限制本步的全部尝试，包含 `intervalMs` 间隔和 `confirm` 次确认。两个时限谁先到就以谁为准。`timeoutMs: 0` 沿用旧约定：只取一轮样，仍受 `attemptTimeoutMs` 限制；想凭这一次匹配放行，需指定 `confirm: 1`。
+
+每次等待一个返回结果，不会并发发起下一次识别。不匹配或可重试的识别错误会在总时限内重试。`read-text` 没填 `text` 时等到非空文字才写变量；填了则只写匹配部分。单次无响应或整步未成功均以退出码 `3` 停止流程；`--retry` 不重置时限，`--keep-going` 也不会跳过超时步骤。没有显式 `timeoutMs` 的 `wait-text` / `click-text` 仍为 5000 毫秒，`read-text` 为 30000 毫秒。
+
 ## 条件、循环与调用
 
 `if` 根据布尔表达式执行 `steps` 或 `else`；`while` 先判断，`do` 至少一次，`for` 依次执行初始化、条件、循环体和步进。循环有 `maxRounds` 上限，运行还可设置 `--max-steps`。`break`、`continue` 只在循环内有效；`return` 结束当前流程而不是整个调用栈。
 
 表达式可以比较值、组合布尔条件或通过 `text()`、`window()`、`front()`、`found()`、`elapsed()` 取样。`text()` 取一次样；若要等到某段字出现，请用 `wait-text` 并设置 `timeoutMs`。`set.value` 是表达式，普通文字步骤的 `text` 是要输入的文本。示例见[控制流程](../../samples/control-demo.json)。
+
+`text()` 使用 `probe.attemptTimeoutMs`；旧版单步前提 `when` 支持 `when.attemptTimeoutMs` 与 `when.timeoutMs`。识别器及时返回「不符合」是条件为假，可走 `else`；识别器没有按时返回则停止流程，不按条件为假处理。
 
 `call.flow` 相对于调用文件，`vars` 向子流程传值，`export` 显式交回变量。循环引用和过深嵌套在加载时拒绝。`read-text.into` 将结果保存在流程变量；报告中的步骤编号是执行顺序，`origin` 才是文档内的位置。
 

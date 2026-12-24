@@ -6,4 +6,4 @@
 
 **代价：** 多了一条跨进程接口，需要处理参数转义、取消、输出排空和启动失败。UI 构建还需要 Rust 与前端工具链，不由 `.sln` 一步完成。
 
-**兼容：** [旧 WinUI 宿主](../../../src/KeyMouse.FlowEditor)保留维护；它使用 [Runner 协议](../../reference/runner-protocol.md)。新壳与 Rust 之间的接口另见[编辑器 IPC](../../reference/editor-ipc.md)。
+**接口：** Svelte 页面与 Rust 宿主使用[编辑器 IPC](../../reference/editor-ipc.md)；常驻 `KeyMouse serve` 的[Runner 协议](../../reference/runner-protocol.md)是独立接口。

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 最近文件最多记这么多。老外壳也是 8 条：再多就没人往下看了。
+/// 最近文件最多记这么多。
 const RECENT_LIMIT: usize = 8;
 
 /// 长按识别的缺省阈值。400 ms 太容易误触、800 ms 又像卡住，取中间。
@@ -18,7 +18,7 @@ pub const DEFAULT_LONG_PRESS_MS: u32 = 500;
 pub const MIN_LONG_PRESS_MS: u32 = 150;
 pub const MAX_LONG_PRESS_MS: u32 = 3000;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Store {
     /// 最近的流程文件，越靠前越新。
@@ -43,6 +43,23 @@ pub struct Store {
     /// 不该让用户配置到"某一个色值"这种颗粒度。
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default)]
+    pub close_preferences: ClosePreferences,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseAction { Tray, Exit }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClosePreferences {
+    pub action: CloseAction,
+    pub ask: bool,
+}
+
+impl Default for ClosePreferences {
+    fn default() -> Self { Self { action: CloseAction::Tray, ask: true } }
 }
 
 /// 一个分组头：在第 `at` 个步骤之前开一组，管到下一个边界之前。
@@ -57,7 +74,7 @@ fn default_long_press_ms() -> u32 {
     DEFAULT_LONG_PRESS_MS
 }
 
-/// 默认主题：纸白（与老外壳同一套暖纸）。
+/// 默认主题：纸白。
 pub const DEFAULT_THEME: &str = "paper";
 
 /// 认得的主题 id。前端多一个、这里少一个，就是"选了不生效"——所以两边一起改。
@@ -98,7 +115,13 @@ pub struct WindowState {
 pub fn store_path() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_exe().unwrap_or_default().parent().map(Path::to_path_buf).unwrap_or_default());
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .unwrap_or_default()
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default()
+        });
     base.join("KeyMouse").join("editor-settings.json")
 }
 
@@ -115,21 +138,27 @@ pub fn load() -> Store {
 
 /// 写账本。**故意不返回错误**：记不住最近文件不是用户的问题。
 pub fn save(store: &Store) {
-    let path = store_path();
+    let _ = write_store(&store_path(), store);
+}
+
+fn write_store(path: &Path, store: &Store) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent)?;
     }
-    let mut copy = Store {
-        recent: store.recent.clone(),
-        window: store.window,
-        sections: store.sections.clone(),
-        long_press_ms: store.long_press_ms,
-        theme: store.theme.clone(),
-    };
+    let mut copy = store.clone();
     copy.normalize_defaults();
-    if let Ok(text) = serde_json::to_string_pretty(&copy) {
-        let _ = fs::write(&path, text + "\n");
-    }
+    let text = serde_json::to_string_pretty(&copy)?;
+    fs::write(path, text + "\n")
+}
+
+#[tauri::command]
+pub fn close_preferences() -> ClosePreferences { load().close_preferences }
+
+#[tauri::command]
+pub fn save_close_preferences(preferences: ClosePreferences) -> Result<(), String> {
+    let mut store = load();
+    store.close_preferences = preferences;
+    write_store(&store_path(), &store).map_err(|e| format!("无法保存关闭设置：{e}"))
 }
 
 /// 把一个路径提到最近列表最前面。
@@ -146,7 +175,11 @@ pub fn remember(store: &mut Store, path: &str) -> Vec<String> {
 
 /// 只把还存在的文件给界面：最近列表里常有已经删掉/挪走的条目。
 pub fn existing(items: &[String]) -> Vec<String> {
-    items.iter().filter(|item| Path::new(item).is_file()).cloned().collect()
+    items
+        .iter()
+        .filter(|item| Path::new(item).is_file())
+        .cloned()
+        .collect()
 }
 
 fn normalize(path: &str) -> String {
@@ -166,7 +199,9 @@ pub fn remember_size(window: &tauri::Window) {
     if logical.width < 200.0 || logical.height < 120.0 {
         return;
     }
-    let position = window.outer_position().unwrap_or(tauri::PhysicalPosition { x: 0, y: 0 });
+    let position = window
+        .outer_position()
+        .unwrap_or(tauri::PhysicalPosition { x: 0, y: 0 });
     state.window = Some(WindowState {
         width: logical.width,
         height: logical.height,
@@ -234,7 +269,12 @@ pub fn save_window_size(width: f64, height: f64, x: Option<i32>, y: Option<i32>)
         (Some(x), Some(y)) => (x, y),
         _ => store.window.map(|w| (w.x, w.y)).unwrap_or((0, 0)),
     };
-    store.window = Some(WindowState { width, height, x, y });
+    store.window = Some(WindowState {
+        width,
+        height,
+        x,
+        y,
+    });
     save(&store);
 }
 
@@ -259,7 +299,11 @@ pub fn tidy_sections(sections: &[Section]) -> Vec<Section> {
         let title = section.title.trim();
         out.push(Section {
             at: section.at,
-            title: if title.is_empty() { format!("分组 {}", out.len() + 1) } else { title.to_string() },
+            title: if title.is_empty() {
+                format!("分组 {}", out.len() + 1)
+            } else {
+                title.to_string()
+            },
         });
     }
     out.sort_by_key(|section| section.at);
@@ -270,7 +314,11 @@ pub fn tidy_sections(sections: &[Section]) -> Vec<Section> {
 #[tauri::command]
 pub fn load_sections(path: String) -> Vec<Section> {
     let store = load();
-    store.sections.get(&sections_key(&path)).cloned().unwrap_or_default()
+    store
+        .sections
+        .get(&sections_key(&path))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// 记下某个流程文件的分组边界，返回捋顺之后的列表（界面拿去重画）。
@@ -356,22 +404,30 @@ mod tests {
     fn store_survives_a_round_trip() {
         let original = Store {
             recent: vec!["D:/flows/a.json".into()],
-            window: Some(WindowState { width: 892.0, height: 632.0, x: 120, y: 80 }),
+            window: Some(WindowState {
+                width: 892.0,
+                height: 632.0,
+                x: 120,
+                y: 80,
+            }),
             sections: std::collections::BTreeMap::new(),
             long_press_ms: DEFAULT_LONG_PRESS_MS,
             theme: "kraft".into(),
+            close_preferences: ClosePreferences { action: CloseAction::Exit, ask: false },
         };
         let text = serde_json::to_string(&original).expect("serialize");
         let back: Store = serde_json::from_str(&text).expect("deserialize");
         assert_eq!(back.recent, original.recent);
         assert_eq!(back.window.map(|s| s.width), Some(892.0));
         assert_eq!(back.theme, "kraft", "主题要能原样读回来");
+        assert_eq!(back.close_preferences, original.close_preferences);
     }
 
     #[test]
     fn unknown_theme_falls_back_to_default() {
         // 老账本里没有 theme 字段、或者被手改成一个不认得的值：一律回到 paper。
-        let store: Store = serde_json::from_str(r#"{"recent":[],"theme":"vaporwave"}"#).expect("deserialize");
+        let store: Store =
+            serde_json::from_str(r#"{"recent":[],"theme":"vaporwave"}"#).expect("deserialize");
         let mut store = store;
         store.normalize_defaults();
         assert_eq!(store.theme, DEFAULT_THEME);
@@ -390,35 +446,64 @@ mod tests {
     #[test]
     fn sections_are_sorted_without_duplicates() {
         let tidied = tidy_sections(&[
-            Section { at: 4, title: "尾巴".into() },
-            Section { at: 0, title: "开头".into() },
-            Section { at: 4, title: "重复".into() },
+            Section {
+                at: 4,
+                title: "尾巴".into(),
+            },
+            Section {
+                at: 0,
+                title: "开头".into(),
+            },
+            Section {
+                at: 4,
+                title: "重复".into(),
+            },
         ]);
         assert_eq!(
             tidied,
-            vec![Section { at: 0, title: "开头".into() }, Section { at: 4, title: "尾巴".into() }]
+            vec![
+                Section {
+                    at: 0,
+                    title: "开头".into()
+                },
+                Section {
+                    at: 4,
+                    title: "尾巴".into()
+                }
+            ]
         );
     }
 
     #[test]
     fn an_empty_title_becomes_a_numbered_one() {
-        let tidied = tidy_sections(&[Section { at: 2, title: "   ".into() }]);
+        let tidied = tidy_sections(&[Section {
+            at: 2,
+            title: "   ".into(),
+        }]);
         assert_eq!(tidied[0].title, "分组 1");
     }
 
     #[test]
     fn an_old_store_without_the_new_fields_still_loads() {
         // 老账本里没有 sections / longPressMs：读出来要有一份能用的默认值。
-        let store: Store =
-            serde_json::from_str(r#"{"recent":["D:/a.json"],"window":{"width":892,"height":632,"x":1,"y":2}}"#)
+        let store: Store = serde_json::from_str(
+            r#"{"recent":["D:/a.json"],"window":{"width":892,"height":632,"x":1,"y":2}}"#,
+        )
                 .expect("old store parses");
         assert!(store.sections.is_empty());
         assert_eq!(store.long_press_ms, DEFAULT_LONG_PRESS_MS);
+        assert_eq!(store.close_preferences, ClosePreferences { action: CloseAction::Tray, ask: true });
     }
 
     #[test]
     fn the_long_press_threshold_is_clamped() {
-        assert_eq!(1u32.clamp(MIN_LONG_PRESS_MS, MAX_LONG_PRESS_MS), MIN_LONG_PRESS_MS);
-        assert_eq!(99999u32.clamp(MIN_LONG_PRESS_MS, MAX_LONG_PRESS_MS), MAX_LONG_PRESS_MS);
+        assert_eq!(
+            1u32.clamp(MIN_LONG_PRESS_MS, MAX_LONG_PRESS_MS),
+            MIN_LONG_PRESS_MS
+        );
+        assert_eq!(
+            99999u32.clamp(MIN_LONG_PRESS_MS, MAX_LONG_PRESS_MS),
+            MAX_LONG_PRESS_MS
+        );
     }
 }

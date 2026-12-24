@@ -19,6 +19,13 @@ int passed = 0;
 Check("rejects relative helper before launch", ["--uiaccess-run", "relative.exe", "--version"], 2, "absolute");
 Check("rejects untrusted absolute helper before launch", ["--uiaccess-run", cli, "--version"], 2, "Program Files");
 Check("rejects malformed internal handshake", ["--uiaccess-helper", "wrong", "nonce", "1"], 2, "handshake");
+Check("rejects unrelated elevated command", ["--editor-admin-run", "mouse", "click"], 2, "无效");
+string[] jobArgs = ["run", Path.Combine(Path.GetTempPath(), "test flow.json"), "--report", Path.Combine(Path.GetTempPath(), "report.json")];
+var start = KeyMouse.Cli.UiAccessCommand.WorkerStartInfo(cli, "pipe", "nonce", jobArgs, elevated: true);
+if (!start.UseShellExecute || start.Verb != "runas" || start.WindowStyle != ProcessWindowStyle.Hidden ||
+    !start.ArgumentList.Skip(4).SequenceEqual(jobArgs) || !KeyMouse.Cli.UiAccessCommand.IsEditorRun(jobArgs))
+    throw new Exception("Admin playback must request UAC with a hidden console and fixed flow/report arguments");
+Pass("elevated GUI playback requests UAC without a visible console");
 var diagnostic = Run(["--capabilities"]);
 if (diagnostic.Code != 0) throw new Exception("Token diagnostic failed: " + diagnostic.Error);
 using (JsonDocument doc = JsonDocument.Parse(diagnostic.Output))
@@ -113,6 +120,10 @@ void Pass(string name) { passed++; Console.WriteLine("PASS " + name); }
 {
     var info = new ProcessStartInfo(cli)
     {
+        // Match the GUI: no console and a strict UTF-8 decoder on both pipes.
+        CreateNoWindow = true,
+        StandardOutputEncoding = new System.Text.UTF8Encoding(false, true),
+        StandardErrorEncoding = new System.Text.UTF8Encoding(false, true),
         RedirectStandardOutput = true,
         RedirectStandardError = true,
         UseShellExecute = false,

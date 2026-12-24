@@ -17,3 +17,5 @@ dotnet run --project tests/CallHud --artifacts-path "$dir/build" -- "$dir/real-e
 ```
 
 测试逐个播放事件前缀，检查调用进行中、嵌套子项、完成状态和保留上限。`id` 区分每次执行，`scopeId` 表示父调用；`origin` 是文档位置，不能用作运行实例 ID。事件格式见[编辑器 IPC](../../docs/reference/editor-ipc.md)。
+
+在解锁的 Windows 桌面可对比真实普通/管理员播放管道：`python tests/CallHud/playback.py src/KeyMouse.Cli/bin/Release/net10.0-windows/KeyMouse.exe --uac`。这会请求一次 UAC，只播放一个等待步骤，不发送键鼠输入。省略 `--uac` 仅测普通路径。

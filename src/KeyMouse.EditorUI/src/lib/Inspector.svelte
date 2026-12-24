@@ -3,8 +3,7 @@
    * 这一步的设置面板。
    *
    * 字段不在这里写死：形状、标签、必填、取值范围全部来自命令行给出的契约
-   * （`KeyMouse schema`，见 `docs/reference/interface.md`）。老外壳按契约渲染，
-   * 新外壳照做才对得上——否则契约加一个字段，两边就得各改一次，迟早走样。
+   * （`KeyMouse schema`，见 `docs/reference/interface.md`）。
    *
    * 目标窗口只在该出现的地方出现：
    * - `focus` / `wait-window` 这类硬性必填的步骤，放在最上面；
@@ -35,7 +34,7 @@
   export let onaddbranch: (parent: NodePath, branch: BranchKey) => void = () => undefined;
 
   $: type = String((step as Record<string, unknown>).type ?? '');
-  // 契约把 delayMs / note / when / shot 放在 common 里，每种步骤都自带——老外壳也是拼起来渲染的。
+  // 契约把 delayMs / note / when / shot 放在 common 里，每种步骤都自带。
   // shot 不在这里画：证据图有自己的块（要读文件、要能"在文件夹里看"）。
   $: fields = schema
     ? [...fieldsOf(schema, type), ...schema.common]
@@ -260,6 +259,7 @@
           {:else if field.kind === 'int'}
             <input
               type="number"
+              aria-label={label(field)}
               placeholder={field.name === 'delayMs' && readPath(step, 'atMs') != null ? '沿用旧时间线' : asText(field.default)}
               min={field.min}
               max={field.max}
@@ -288,12 +288,12 @@
                       role="switch"
                       aria-checked={isRelativeShape(field)}
                       aria-label="客户区相对坐标"
-                      title={isRelativeShape(field) ? '后台客户区：直接操作或读取目标窗口，不移动系统鼠标' : '屏幕绝对坐标'}
+                      title={isRelativeShape(field) ? '坐标相对目标客户区。鼠标动作在目标位于前台时移动系统光标，位于后台时向窗口发送操作。' : '屏幕绝对坐标'}
                       on:click={() => toggleSpace(field)}
                     >
                       <span class="knob"></span>
                     </button>
-                    <span class="space-side" class:on={isRelativeShape(field)}>客户区 · 后台</span>
+                    <span class="space-side" class:on={isRelativeShape(field)}>客户区</span>
                   </div>
                 {:else}
                   <label class="space-row">
@@ -428,10 +428,9 @@
     margin-bottom: 4px;
   }
 
-  /* 检查器的段标题：衬线、字距略开，和列表里的步骤名同一套字 */
   h2 {
     margin: 0;
-    font: 500 16px/1.4 var(--kp-font-serif);
+    font: 600 16px/1.4 var(--kp-font);
     letter-spacing: 0.03em;
   }
 
@@ -452,7 +451,7 @@
 
   .field {
     display: grid;
-    grid-template-columns: 96px 1fr;
+    grid-template-columns: minmax(88px, 34%) minmax(0, 1fr);
     align-items: center;
     gap: 12px;
     margin: 8px 0;
@@ -528,7 +527,7 @@
   .label {
     font-size: 13px;
     color: var(--kp-ink2);
-    text-align: right;
+    text-align: left;
   }
 
   .info {
@@ -666,7 +665,7 @@
 
   .switch.on .knob {
     left: 18px;
-    background: #fff;
+    background: var(--kp-on-signal);
   }
 
   /* 条件表达式用等宽字：`i < 3` 里的空格和括号该看得出来，衬线正文会把它们糊在一起。 */
@@ -706,7 +705,7 @@
 
   .pick:hover {
     background: var(--kp-signal);
-    color: #fff;
+    color: var(--kp-on-signal);
   }
 
   /* 旧版前提条件的提示：不是填写区，只负责让"看不见的条件"露出来，并给一个删掉的出口。 */
@@ -714,7 +713,8 @@
     margin-top: 16px;
     padding: 10px 12px;
     border: 1px solid var(--kp-rule);
-    border-left: 3px solid var(--kp-signal);
+    border: 1px solid var(--kp-rule);
+    border-radius: var(--kp-radius-control);
     background: var(--kp-paper);
     font-size: 12px;
     line-height: 1.55;

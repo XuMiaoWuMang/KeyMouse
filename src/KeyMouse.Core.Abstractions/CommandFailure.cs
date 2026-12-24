@@ -1,6 +1,6 @@
 namespace KeyMouse.Windowing;
 
-internal sealed class CommandFailure : Exception
+internal class CommandFailure : Exception
 {
     public int Code { get; }
 

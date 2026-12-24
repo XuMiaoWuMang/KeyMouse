@@ -29,7 +29,7 @@ internal static class RegionPicker
     /// <paramref name="pointMode"/>：只要一个点的时候用它——点一下就结束，不必框。
     /// 点击类动作只需要坐标，(x,y,0,0) 就是它的全部；让人先框一个框再悄悄取左上角是错误的交互。
     /// </summary>
-    internal static PickedSelection? Pick(bool pointMode = false)
+    internal static PickedSelection? Pick(bool pointMode = false, bool coordinates = false)
     {
         // The coordinates this overlay produces have to be the physical pixels that SendInput and
         // probe speak, and for that the thread drawing it must be per-monitor-V2 aware. The
@@ -51,7 +51,7 @@ internal static class RegionPicker
         var frame = NativeCapture.TryCaptureScreen(virtualScreen.X, virtualScreen.Y, virtualScreen.Width, virtualScreen.Height)
             ?? throw new CommandFailure(4, "屏幕抓不下来——没有可交互的桌面？（锁屏或远程会话里选不了区）");
 
-        using var overlay = new Overlay(virtualScreen, frame, pointMode);
+        using var overlay = new Overlay(virtualScreen, frame, pointMode, coordinates);
         var picked = overlay.ShowDialog() == DialogResult.OK ? overlay.Result : null;
         if (picked is null && overlay.Failure is { } failure) throw new CommandFailure(4, failure);
         return picked;
@@ -106,8 +106,12 @@ internal static class RegionPicker
 
         private readonly bool _pointMode;
 
-        internal Overlay(Rectangle virtualScreen, NativeCapture.Frame frame, bool pointMode = false)
+        private readonly bool _coordinates;
+        private bool _screenMode;
+
+        internal Overlay(Rectangle virtualScreen, NativeCapture.Frame frame, bool pointMode, bool coordinates)
         {
+            _coordinates = coordinates;
             _pointMode = pointMode;
             _virtualScreen = virtualScreen;
             _snapshot = ToBitmap(frame);
@@ -139,6 +143,8 @@ internal static class RegionPicker
             // *below* the window it was supposed to cover, so the drag went to that window instead.
             SetWindowPos(Handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
             Activate();
+            _current = PointToClient(Cursor.Position);
+            _hover = WindowUnder(_current);
 
             // ESC as a global hotkey: a process started in the background is refused the foreground,
             // and a cancel key that only works when focus happens to land right is not a cancel key.
@@ -163,7 +169,7 @@ internal static class RegionPicker
             if (_pointMode)
             {
                 DrawCrosshair(g);
-                DrawHint(g);
+                if (!_coordinates) DrawHint(g);
                 return;
             }
 
@@ -186,6 +192,11 @@ internal static class RegionPicker
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
+            if (_coordinates)
+            {
+                if (e.Button == MouseButtons.Right) { _screenMode = !_screenMode; Invalidate(); }
+                return;
+            }
             if (e.Button == MouseButtons.Right) { Cancel(); return; }
             if (e.Button != MouseButtons.Left) return;
 
@@ -360,7 +371,14 @@ internal static class RegionPicker
             g.FillRectangle(dot, _current.X - 1, _current.Y - 1, 3, 3);
 
             string label;
-            if (_hover is null)
+            if (_coordinates)
+            {
+                string coords = _screenMode ? $"屏幕 {screen.X}, {screen.Y}"
+                    : _hover != null && InWindow(_hover, _current, client: true) is { } pt
+                        ? $"客户区 {pt.X}, {pt.Y} · {_hover.Title}" : "客户区外";
+                label = coords + "　右键切换 · Esc 退出";
+            }
+            else if (_hover is null)
             {
                 label = $"屏幕 {screen.X}, {screen.Y}　（这个点下面没有窗口）";
             }

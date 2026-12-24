@@ -10,6 +10,6 @@
 | `pwsh tools/dev/editor-ui.ps1 package` | `src/KeyMouse.EditorUI/src-tauri/target/release/KeyMouse.Editor.exe` | 独立构建新编辑器 |
 | `pwsh tools/build/pack-release.ps1` | `artifacts/release/` | 构建并暂存版本化安装器和发布附件，不上传 |
 
-[完整打包脚本](../../tools/build/pack-release.ps1)准备编辑器与 CLI、生成 `src/KeyMouse.Setup/Assets/` 下的 ZIP，再发布 Setup。旧 WinUI 编辑器不进入普通安装包。`-SkipEditor`、`-SkipCli` 会复用已有产物，正式发布须先核对版本。需要内置识别时先[准备模型](fetch-ocr-models.md)。
+[完整打包脚本](../../tools/build/pack-release.ps1)准备编辑器与 CLI、生成 `src/KeyMouse.Setup/Assets/` 下的 ZIP，再发布 Setup。`-SkipEditor`、`-SkipCli` 会复用已有产物，正式发布须先核对版本。需要内置识别时先[准备模型](fetch-ocr-models.md)。
 
 可选签名组件须单独[审核与部署](../dev/uiaccess.md)。核对预计附件可运行 `pwsh tools/build/pack-release.ps1 -Plan`；打包目录中不应包含个人签名材料或本机运行报告。

@@ -1,20 +1,20 @@
 /*
   运行日志 HUD：窗口透明、鼠标穿透，信息压在左上角。
 
-  刻意不用浮条的白纸色：它要在任意桌面/窗口上都能读，又不能像一块弹窗。深色半透明
-  底 + 暖白字与编辑器画布的纸色保持同一套气质；只让当前一行有朱砂侧标，不做进度条。
+  与导航共用深蓝色系；当前步骤用薄荷青，失败与跳过另配文字和状态色。
 */
 
 :root {
-  --hud-panel: rgba(16, 14, 11, 0.82);
-  --hud-panel-edge: rgba(255, 248, 238, 0.16);
-  --hud-ink: rgba(250, 244, 234, 0.92);
-  --hud-dim: rgba(250, 244, 234, 0.54);
-  --hud-faint: rgba(250, 244, 234, 0.34);
-  --hud-signal: #e06a3d;
-  --hud-bad: #ff9d7d;
-  --hud-warn: #d9b36b;
-  --hud-good: rgba(250, 244, 234, 0.72);
+  --hud-panel: rgba(15, 36, 46, 0.90);
+  --hud-panel-edge: rgba(222, 241, 242, 0.16);
+  --hud-ink: rgba(233, 245, 244, 0.92);
+  --hud-dim: rgba(233, 245, 244, 0.78);
+  --hud-faint: rgba(233, 245, 244, 0.60);
+  --hud-signal: #8ee1cc;
+  --hud-bad: #ffa5ae;
+  --hud-record: #ffb7bc;
+  --hud-warn: #edd397;
+  --hud-good: rgba(233, 245, 244, 0.72);
 }
 
 html,
@@ -63,7 +63,7 @@ body {
   height: 5px;
   border-radius: 50%;
   background: var(--hud-signal);
-  box-shadow: 0 0 0 2px rgba(224, 106, 61, 0.16);
+  box-shadow: 0 0 0 2px rgba(142, 225, 204, 0.16);
   animation: hud-breathe 1.8s ease-in-out infinite;
 }
 
@@ -122,7 +122,7 @@ body {
 
 .row.current {
   border-left-color: var(--hud-signal);
-  background: rgba(224, 106, 61, 0.13);
+  background: rgba(142, 225, 204, 0.13);
 }
 
 .counter {
@@ -175,9 +175,9 @@ body {
   gap: 3px;
   margin: 1px 0 0;
   padding: 6px 8px 6px 9px;
-  border-left: 2px solid var(--hud-signal);
+  border: 1px solid var(--hud-panel-edge);
   border-radius: 3px;
-  background: rgba(224, 106, 61, 0.11);
+  background: rgba(196, 83, 97, 0.15);
 }
 
 .recording-lead {
@@ -187,7 +187,7 @@ body {
 }
 
 .recording-hint {
-  color: var(--hud-signal);
+  color: var(--hud-record);
   font-size: 11px;
 }
 
@@ -197,8 +197,8 @@ body {
 }
 
 .recording.stopped {
-  border-left-color: var(--hud-good);
-  background: rgba(250, 244, 234, 0.06);
+  border-color: var(--hud-panel-edge);
+  background: rgba(233, 245, 244, 0.06);
 }
 
 .recording.stopped .recording-hint {

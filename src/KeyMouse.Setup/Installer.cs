@@ -27,10 +27,7 @@ internal static class Installer
     }
 
     /// <summary>
-    /// 目录里装着的编辑器。
-    ///
-    /// 安装包只带 Tauri 外壳（`KeyMouse.Editor.exe`）。2.2.4 之前装上的机器里可能还躺着
-    /// WinUI 老壳，但它不再被解包，也不再参与"装没装过"的判断——升级时由 Replace 整目录清掉。
+    /// 检查安装目录中是否存在 Tauri 编辑器。
     /// </summary>
     internal static string? EditorIn(string directory)
     {
@@ -338,8 +335,7 @@ internal static class Installer
         if (guiDirectory is null && selfDirectory.Length > 3 && EditorIn(selfDirectory) is not null)
             guiDirectory = selfDirectory;
 
-        // KeyMouse.FlowEditor 只用于升级：旧安装里可能还有 WinUI 老壳在跑，杀干净 Replace 才能清目录。
-        foreach (string process in new[] { "KeyMouse.Editor", "KeyMouse.FlowEditor", "KeyMouse" })
+        foreach (string process in new[] { "KeyMouse.Editor", "KeyMouse" })
         {
             try
             {

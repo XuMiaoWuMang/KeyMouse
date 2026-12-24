@@ -26,6 +26,8 @@ internal static class UiAccessCommand
 
     internal static int Run(string[] args)
     {
+        // This relay writes the GUI pipes itself; it never reaches Commands.Execute.
+        ConsoleText.ConfigureOutputEncoding();
         if (args.Length < 2 || !Path.IsPathFullyQualified(args[0]))
             return Fail(2, "UIAccess requires an absolute helper path and capability arguments.");
         string helper = Path.GetFullPath(args[0]);
@@ -46,6 +48,19 @@ internal static class UiAccessCommand
         catch (Exception e) { return Fail(5, "UIAccess bridge failed: " + e.Message); }
     }
 
+    internal static bool IsEditorRun(string[] args) => args is ["run", var flow, "--report", var report]
+        && Path.IsPathFullyQualified(flow) && Path.IsPathFullyQualified(report);
+
+    internal static int RunElevated(string[] args)
+    {
+        // This relay writes the GUI pipes itself; it never reaches Commands.Execute.
+        ConsoleText.ConfigureOutputEncoding();
+        if (!IsEditorRun(args) || Environment.ProcessPath is not { } exe) return Fail(2, "无效的管理员播放请求。");
+        try { return BridgeAsync(exe, args, elevated: true).GetAwaiter().GetResult(); }
+        catch (Win32Exception e) when (e.NativeErrorCode == Cancelled) { return Fail(Cancelled, "已取消 UAC，未开始播放。"); }
+        catch (Exception e) { return Fail(5, "管理员播放启动失败：" + e.Message); }
+    }
+
     internal static NamedPipeServerStream CreateUserPipe(string name)
     {
         SecurityIdentifier user = WindowsIdentity.GetCurrent().User ?? throw new IOException("Missing current user SID.");
@@ -59,17 +74,25 @@ internal static class UiAccessCommand
             PipeOptions.Asynchronous, 4096, 4096, security);
     }
 
-    private static async Task<int> BridgeAsync(string helper, string[] args)
+    internal static ProcessStartInfo WorkerStartInfo(string helper, string name, string nonce, string[] args, bool elevated)
+    {
+        var info = new ProcessStartInfo(helper) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(helper)! };
+        if (elevated) { info.Verb = "runas"; info.WindowStyle = ProcessWindowStyle.Hidden; }
+        foreach (string arg in new[] { elevated ? "--editor-admin-worker" : "--uiaccess-helper", name, nonce, Environment.ProcessId.ToString() }) info.ArgumentList.Add(arg);
+        // Bind the job to the UAC-approved launch, not to subsequent IPC frames.
+        if (elevated) foreach (string arg in args) info.ArgumentList.Add(arg);
+        return info;
+    }
+
+    private static async Task<int> BridgeAsync(string helper, string[] args, bool elevated = false)
     {
         string nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         string name = "KeyMouse.UIAccess." + Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
         using var pipe = CreateUserPipe(name);
-        var info = new ProcessStartInfo(helper) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(helper)! };
-        foreach (string arg in new[] { "--uiaccess-helper", name, nonce, Environment.ProcessId.ToString() }) info.ArgumentList.Add(arg);
+        var info = WorkerStartInfo(helper, name, nonce, args, elevated);
         using var lifetime = new CancellationTokenSource();
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        startup.CancelAfter(TimeSpan.FromSeconds(15));
-        using var controls = new BridgeControls(Console.In, lifetime);
+        using var controls = new BridgeControls(Console.In, lifetime, cancelOnEof: elevated);
         controls.Start();
         ConsoleCancelEventHandler cancelHandler = (_, e) => { e.Cancel = true; lifetime.Cancel(); };
         Console.CancelKeyPress += cancelHandler;
@@ -78,6 +101,7 @@ internal static class UiAccessCommand
         {
             lifetime.Token.ThrowIfCancellationRequested();
             child = Process.Start(info) ?? throw new IOException("ShellExecute did not return a helper process.");
+            startup.CancelAfter(TimeSpan.FromSeconds(15)); // UAC confirmation time is not a handshake timeout.
             Task connected = pipe.WaitForConnectionAsync(startup.Token);
             Task exited = child.WaitForExitAsync();
             if (await Task.WhenAny(connected, exited) == exited)
@@ -85,16 +109,21 @@ internal static class UiAccessCommand
             await connected;
             if (!Native.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out uint pid) || pid != child.Id)
                 throw new IOException("Unexpected pipe client PID.");
-            TokenCapabilities peer = TokenCapabilities.Read(child.Id);
-            TokenCapabilities self = TokenCapabilities.Read(Environment.ProcessId);
-            if (!peer.UiAccess || peer.UserSid != self.UserSid || peer.SessionId != self.SessionId)
-                throw new IOException("Helper must have TokenUIAccess=1 and the same user/session.");
+            if (!elevated)
+            {
+                TokenCapabilities peer = TokenCapabilities.Read(child.Id);
+                TokenCapabilities self = TokenCapabilities.Read(Environment.ProcessId);
+                if (!peer.UiAccess || peer.UserSid != self.UserSid || peer.SessionId != self.SessionId)
+                    throw new IOException("Helper must have TokenUIAccess=1 and the same user/session.");
+            }
             var channel = new Channel(pipe);
             Frame hello = await channel.ReadAsync(startup.Token);
             if (hello.Type != "hello" || hello.Nonce != nonce) throw new IOException("Invalid helper handshake.");
             var environment = new Dictionary<string, string?>();
-            foreach (string key in EnvironmentKeys) environment[key] = Environment.GetEnvironmentVariable(key);
-            controls.SendJob(channel, new Frame("job", Args: args, WorkingDirectory: Environment.CurrentDirectory, Environment: environment));
+            foreach (string key in EnvironmentKeys)
+                if (Environment.GetEnvironmentVariable(key) is { } value) environment[key] = value;
+            if (elevated) controls.SendJob(channel, new Frame("start", Environment: environment));
+            else controls.SendJob(channel, new Frame("job", Args: args, WorkingDirectory: Environment.CurrentDirectory, Environment: environment));
             using var cancel = lifetime.Token.Register(() =>
             {
                 _ = Task.Run(async () =>
@@ -150,7 +179,7 @@ internal static class UiAccessCommand
         }
     }
 
-    internal static int Helper(string[] args)
+    internal static int Helper(string[] args, string[]? elevatedJob = null)
     {
         try
         {
@@ -158,7 +187,9 @@ internal static class UiAccessCommand
                 args[0].Length != 66 || args[1].Length != 64 || !args[1].All(Uri.IsHexDigit) ||
                 !int.TryParse(args[2], out int parentPid)) return Fail(2, "Invalid internal UIAccess handshake arguments.");
             TokenCapabilities self = TokenCapabilities.Read(Environment.ProcessId);
-            if (!self.UiAccess) return Fail(5, "TokenUIAccess is 0. Sign and install the helper in a Windows trusted location; no fallback is allowed.");
+            if (elevatedJob != null && (self.IntegrityRid < 0x3000 || !IsEditorRun(elevatedJob)))
+                return Fail(5, "管理员播放需要通过 UAC 确认的流程。");
+            if (elevatedJob == null && !self.UiAccess) return Fail(5, "TokenUIAccess is 0. Sign and install the helper in a Windows trusted location; no fallback is allowed.");
             // The job's working directory may be writable. Never resolve native libraries
             // from it or PATH; native dependencies are installed beside this protected image.
             if (!Native.SetDefaultDllDirectories(0x00000200 | 0x00000800))
@@ -173,6 +204,12 @@ internal static class UiAccessCommand
             channel.Write(new Frame("hello", Nonce: args[1]));
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             Frame job = channel.ReadAsync(timeout.Token).GetAwaiter().GetResult();
+            if (elevatedJob != null)
+            {
+                if (job.Type != "start") return Fail(2, "Invalid playback handshake.");
+                job = new Frame("job", Args: elevatedJob, WorkingDirectory: Path.GetDirectoryName(elevatedJob[1]),
+                    Environment: new() { ["KEYMOUSE_HUD"] = "1", ["KEYMOUSE_OUTPUT_ENCODING"] = "utf-8" });
+            }
             if (job.Type != "job" || job.Args is not { Length: > 0 and <= 256 } ||
                 !Allowed.Contains(job.Args[0], StringComparer.OrdinalIgnoreCase) ||
                 job.WorkingDirectory is null || !Path.IsPathFullyQualified(job.WorkingDirectory) || !Directory.Exists(job.WorkingDirectory))
@@ -221,12 +258,13 @@ internal static class UiAccessCommand
         catch (Exception e) { return Fail(5, "UIAccess helper failed: " + e.Message); }
     }
 
-    internal sealed class BridgeControls(TextReader input, CancellationTokenSource lifetime) : IDisposable
+    internal sealed class BridgeControls(TextReader input, CancellationTokenSource lifetime, bool cancelOnEof = false) : IDisposable
     {
         private readonly object gate = new();
         private Channel? channel;
         private Task? reading;
-        internal void Start() => reading = ReadAsync();
+        private bool pendingPause;
+        internal void Start() => reading = Task.Run(ReadAsync);
         internal Task Completion => reading ?? Task.CompletedTask;
         internal void SendJob(Channel destination, Frame job)
         {
@@ -235,6 +273,7 @@ internal static class UiAccessCommand
                 lifetime.Token.ThrowIfCancellationRequested();
                 destination.Write(job);
                 channel = destination;
+                if (pendingPause) channel.Write(new Frame("pause", Paused: true));
             }
         }
         private async Task ReadAsync()
@@ -244,7 +283,7 @@ internal static class UiAccessCommand
                 while (!lifetime.IsCancellationRequested)
                 {
                     string? line = await input.ReadLineAsync(lifetime.Token);
-                    if (line is null) return;
+                    if (line is null) { if (cancelOnEof) lifetime.Cancel(); return; }
                     using JsonDocument control = JsonDocument.Parse(line);
                     if (!control.RootElement.TryGetProperty("type", out var type)) continue;
                     lock (gate)
@@ -252,7 +291,10 @@ internal static class UiAccessCommand
                         if (type.GetString() == "cancel") { lifetime.Cancel(); return; }
                         if (type.GetString() == "pause" && control.RootElement.TryGetProperty("paused", out var paused) &&
                             paused.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                            channel?.Write(new Frame("pause", Paused: paused.GetBoolean()));
+                        {
+                            pendingPause = paused.GetBoolean();
+                            channel?.Write(new Frame("pause", Paused: pendingPause));
+                        }
                     }
                 }
             }

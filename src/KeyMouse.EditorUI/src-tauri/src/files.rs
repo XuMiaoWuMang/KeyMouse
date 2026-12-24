@@ -18,7 +18,10 @@ pub struct ShellError {
 
 impl ShellError {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self {
+            code,
+            message: message.into(),
+        }
     }
 }
 
@@ -50,8 +53,9 @@ pub fn open_flow(path: String) -> Result<FlowFile, ShellError> {
 pub fn save_flow(path: String, text: String) -> Result<(), ShellError> {
     if let Some(parent) = Path::new(&path).parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| ShellError::new("shell.io", format!("建不了目录 {}：{e}", parent.display())))?;
+            fs::create_dir_all(parent).map_err(|e| {
+                ShellError::new("shell.io", format!("建不了目录 {}：{e}", parent.display()))
+            })?;
         }
     }
     fs::write(&path, text.as_bytes())
@@ -60,31 +64,75 @@ pub fn save_flow(path: String, text: String) -> Result<(), ShellError> {
 
 /// 按父文件目录解析调用引用；展开只读真实文件，不展开变量占位符。
 #[tauri::command]
-pub fn open_child_flow(parent_path: Option<String>, flow: String, ancestors: Vec<String>) -> Result<FlowFile, ShellError> {
+pub fn open_child_flow(
+    parent_path: Option<String>,
+    flow: String,
+    ancestors: Vec<String>,
+) -> Result<FlowFile, ShellError> {
     if flow.trim().is_empty() || flow.contains("{{") {
-        return Err(ShellError::new("flow.dynamic-reference", "请先填写具体的子流程文件路径；变量路径只能在运行时解析"));
+        return Err(ShellError::new(
+            "flow.dynamic-reference",
+            "请先填写具体的子流程文件路径；变量路径只能在运行时解析",
+        ));
     }
     let requested = PathBuf::from(&flow);
-    let requested = if requested.is_absolute() { requested } else {
-        let parent = parent_path.as_ref().ok_or_else(|| ShellError::new("flow.parent-unsaved", "请先保存父流程，再展开相对路径的子流程"))?;
-        Path::new(parent).parent().unwrap_or_else(|| Path::new(".")).join(requested)
+    let requested = if requested.is_absolute() {
+        requested
+    } else {
+        let parent = parent_path.as_ref().ok_or_else(|| {
+            ShellError::new(
+                "flow.parent-unsaved",
+                "请先保存父流程，再展开相对路径的子流程",
+            )
+        })?;
+        Path::new(parent)
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(requested)
     };
-    let real = fs::canonicalize(&requested).map_err(|e| ShellError::new("shell.io", format!("读不到子流程 {}：{e}", requested.display())))?;
+    let real = fs::canonicalize(&requested).map_err(|e| {
+        ShellError::new(
+            "shell.io",
+            format!("读不到子流程 {}：{e}", requested.display()),
+        )
+    })?;
     for ancestor in ancestors.iter().chain(parent_path.iter()) {
-        if fs::canonicalize(ancestor).ok().is_some_and(|path| path == real) {
-            return Err(ShellError::new("flow.circular-reference", "这份子流程已在上层展开，不能循环展开"));
+        if fs::canonicalize(ancestor)
+            .ok()
+            .is_some_and(|path| path == real)
+        {
+            return Err(ShellError::new(
+                "flow.circular-reference",
+                "这份子流程已在上层展开，不能循环展开",
+            ));
         }
+        }
+    if ancestors.len() >= 16 {
+        return Err(ShellError::new(
+            "flow.depth",
+            "子流程展开已达 16 层，请收起部分调用",
+        ));
     }
-    if ancestors.len() >= 16 { return Err(ShellError::new("flow.depth", "子流程展开已达 16 层，请收起部分调用")); }
     open_flow(real.display().to_string())
 }
 
 /// 子文件独立保存；外部已改动时保留草稿并提示冲突。
 #[tauri::command]
-pub fn save_child_flow(path: String, text: String, expected_text: String) -> Result<(), ShellError> {
-    let current = fs::read_to_string(&path).map_err(|e| ShellError::new("shell.io", format!("读不了 {path}：{e}")))?;
-    if current != expected_text { return Err(ShellError::new("flow.conflict", "子流程已被其他窗口或程序修改；当前草稿已保留，请核对后重新打开")); }
-    serde_json::from_str::<serde_json::Value>(&text).map_err(|e| ShellError::new("flow.invalid-json", format!("子流程不是合法 JSON：{e}")))?;
+pub fn save_child_flow(
+    path: String,
+    text: String,
+    expected_text: String,
+) -> Result<(), ShellError> {
+    let current = fs::read_to_string(&path)
+        .map_err(|e| ShellError::new("shell.io", format!("读不了 {path}：{e}")))?;
+    if current != expected_text {
+        return Err(ShellError::new(
+            "flow.conflict",
+            "子流程已被其他窗口或程序修改；当前草稿已保留，请核对后重新打开",
+        ));
+    }
+    serde_json::from_str::<serde_json::Value>(&text)
+        .map_err(|e| ShellError::new("flow.invalid-json", format!("子流程不是合法 JSON：{e}")))?;
     save_flow(path, text)
 }
 
@@ -103,21 +151,25 @@ fn scratch_dir() -> Result<PathBuf, ShellError> {
                 .unwrap_or_else(|| PathBuf::from("."))
         });
     let dir = base.join("KeyMouse").join("tmp");
-    fs::create_dir_all(&dir)
-        .map_err(|e| ShellError::new("shell.io", format!("建不了临时目录 {}：{e}", dir.display())))?;
+    fs::create_dir_all(&dir).map_err(|e| {
+        ShellError::new("shell.io", format!("建不了临时目录 {}：{e}", dir.display()))
+    })?;
     Ok(dir)
 }
 
 /// 把当前编辑内容写到临时副本，返回那个路径——**给"还没保存就想试运行/播放"用**。
 ///
-/// 为什么要有它：命令行只认文件。老外壳遇到未保存的改动就是这么做的（写一份临时文件去跑），
-/// 新外壳此前直接拒绝（"先保存再跑"），于是"加两步试试"这条最自然的用法走不通。
+/// 命令行只认文件；临时副本让未保存的改动也能参与试运行。
 /// 绝不写回用户正在编辑的那个文件——那是 `save_flow` 的事。
 #[tauri::command]
 pub fn write_scratch_flow(text: String) -> Result<String, ShellError> {
     let path = scratch_dir()?.join("editor-run.json");
-    fs::write(&path, text.as_bytes())
-        .map_err(|e| ShellError::new("shell.io", format!("写不了临时文件 {}：{e}", path.display())))?;
+    fs::write(&path, text.as_bytes()).map_err(|e| {
+        ShellError::new(
+            "shell.io",
+            format!("写不了临时文件 {}：{e}", path.display()),
+        )
+    })?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -152,16 +204,26 @@ fn resolve_shot(flow_path: &str, shot: &str) -> Result<PathBuf, ShellError> {
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
     {
-        return Err(ShellError::new("shot.not-png", format!("证据只认 PNG：{shot}")));
+        return Err(ShellError::new(
+            "shot.not-png",
+            format!("证据只认 PNG：{shot}"),
+        ));
     }
 
     // 先拿真实路径再比前缀：只比字面路径的话，`sub/../x.png` 和软链接都能绕出去
-    let real_root = fs::canonicalize(&root)
-        .map_err(|e| ShellError::new("shell.io", format!("定位不了流程目录 {}：{e}", root.display())))?;
+    let real_root = fs::canonicalize(&root).map_err(|e| {
+        ShellError::new(
+            "shell.io",
+            format!("定位不了流程目录 {}：{e}", root.display()),
+        )
+    })?;
     let real = fs::canonicalize(root.join(shot))
         .map_err(|e| ShellError::new("shot.missing", format!("读不到证据图 {shot}：{e}")))?;
     if !real.starts_with(&real_root) {
-        return Err(ShellError::new("shot.outside", format!("证据图不在流程文件旁边：{shot}")));
+        return Err(ShellError::new(
+            "shot.outside",
+            format!("证据图不在流程文件旁边：{shot}"),
+        ));
     }
     Ok(real)
 }
@@ -180,7 +242,10 @@ mod tests {
 
     /// 每个测试一个自己的目录，跑完删掉——别把临时文件留在别人的 %TEMP% 里。
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("keymouse-editor-test-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "keymouse-editor-test-{name}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("建测试目录");
         dir
@@ -188,27 +253,80 @@ mod tests {
 
     #[test]
     fn child_reference_uses_parent_directory_and_rejects_cycles() {
-        let dir = scratch(&format!("child-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = scratch(&format!(
+            "child-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let parent = dir.join("parent.json");
         let child = dir.join("child.json");
         fs::write(&parent, "{\"steps\":[]}").unwrap();
         fs::write(&child, "{\"steps\":[]}").unwrap();
-        let opened = open_child_flow(Some(parent.display().to_string()), "child.json".into(), vec![]).unwrap();
-        assert_eq!(PathBuf::from(opened.path), fs::canonicalize(&child).unwrap());
-        assert_eq!(open_child_flow(Some(parent.display().to_string()), "parent.json".into(), vec![]).unwrap_err().code, "flow.circular-reference");
-        assert_eq!(open_child_flow(None, "child.json".into(), vec![]).unwrap_err().code, "flow.parent-unsaved");
-        assert_eq!(open_child_flow(None, "{{file}}".into(), vec![]).unwrap_err().code, "flow.dynamic-reference");
+        let opened = open_child_flow(
+            Some(parent.display().to_string()),
+            "child.json".into(),
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(
+            PathBuf::from(opened.path),
+            fs::canonicalize(&child).unwrap()
+        );
+        assert_eq!(
+            open_child_flow(
+                Some(parent.display().to_string()),
+                "parent.json".into(),
+                vec![]
+            )
+            .unwrap_err()
+            .code,
+            "flow.circular-reference"
+        );
+        assert_eq!(
+            open_child_flow(None, "child.json".into(), vec![])
+                .unwrap_err()
+                .code,
+            "flow.parent-unsaved"
+        );
+        assert_eq!(
+            open_child_flow(None, "{{file}}".into(), vec![])
+                .unwrap_err()
+                .code,
+            "flow.dynamic-reference"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn child_save_rejects_external_changes_and_preserves_parent() {
-        let dir = scratch(&format!("child-save-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = scratch(&format!(
+            "child-save-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         let child = dir.join("child.json");
         fs::write(&child, "{\"steps\":[]}").unwrap();
-        save_child_flow(child.display().to_string(), "{\"steps\":[{\"type\":\"return\"}]}".into(), "{\"steps\":[]}".into()).unwrap();
+        save_child_flow(
+            child.display().to_string(),
+            "{\"steps\":[{\"type\":\"return\"}]}".into(),
+            "{\"steps\":[]}".into(),
+        )
+        .unwrap();
         let saved = fs::read_to_string(&child).unwrap();
-        assert_eq!(save_child_flow(child.display().to_string(), "{}".into(), "{\"steps\":[]}".into()).unwrap_err().code, "flow.conflict");
+        assert_eq!(
+            save_child_flow(
+                child.display().to_string(),
+                "{}".into(),
+                "{\"steps\":[]}".into()
+            )
+            .unwrap_err()
+            .code,
+            "flow.conflict"
+        );
         assert_eq!(fs::read_to_string(&child).unwrap(), saved);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -237,7 +355,11 @@ mod tests {
 
         assert_eq!(error.code, "flow.invalid-json");
         // 报错要说清楚是哪个文件，只说"不是 JSON"没法排查
-        assert!(error.message.contains("flow.json"), "消息里要带文件名：{}", error.message);
+        assert!(
+            error.message.contains("flow.json"),
+            "消息里要带文件名：{}",
+            error.message
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -246,7 +368,11 @@ mod tests {
         let dir = scratch("save");
         let path = dir.join("sub").join("flow.json");
 
-        save_flow(path.display().to_string(), "{\n  \"steps\": []\n}\n".to_string()).expect("应当写得动");
+        save_flow(
+            path.display().to_string(),
+            "{\n  \"steps\": []\n}\n".to_string(),
+        )
+        .expect("应当写得动");
 
         // 少一层目录也要自己建出来：用户另存为时常常敲一个还不存在的路径
         let written = fs::read_to_string(&path).unwrap();
@@ -267,11 +393,11 @@ mod tests {
 
     /// 一张最小的 PNG（1×1，透明）：只要字节对，界面那边怎么解都是它自己的事。
     const TINY_PNG: &[u8] = &[
-        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R',
-        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
-        0x89, 0x00, 0x00, 0x00, 0x0a, b'I', b'D', b'A', b'T', 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
-        0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae,
-        0x42, 0x60, 0x82,
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, b'I', b'D', b'A', b'T', 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, b'I',
+        b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
     ];
 
     #[test]
@@ -283,9 +409,16 @@ mod tests {
         fs::create_dir_all(&shots).unwrap();
         fs::write(shots.join("0001-click.png"), TINY_PNG).unwrap();
 
-        let served = read_shot(flow.display().to_string(), "flow.shots/0001-click.png".to_string());
+        let served = read_shot(
+            flow.display().to_string(),
+            "flow.shots/0001-click.png".to_string(),
+        );
 
-        assert!(served.is_ok(), "同一目录下的证据应当读得到：{:?}", served.err().map(|e| e.code));
+        assert!(
+            served.is_ok(),
+            "同一目录下的证据应当读得到：{:?}",
+            served.err().map(|e| e.code)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -296,7 +429,9 @@ mod tests {
         fs::write(&flow, "{}").unwrap();
         fs::write(dir.join("notes.txt"), "秘密").unwrap();
 
-        let error = read_shot(flow.display().to_string(), "notes.txt".to_string()).err().expect("应当拒绝");
+        let error = read_shot(flow.display().to_string(), "notes.txt".to_string())
+            .err()
+            .expect("应当拒绝");
 
         assert_eq!(error.code, "shot.not-png");
         let _ = fs::remove_dir_all(&dir);
@@ -312,7 +447,9 @@ mod tests {
         // 真实存在、但不在流程旁边：只比字面路径的实现会把它放出去
         fs::write(dir.join("outside.png"), TINY_PNG).unwrap();
 
-        let error = read_shot(flow.display().to_string(), "../outside.png".to_string()).err().expect("应当拒绝");
+        let error = read_shot(flow.display().to_string(), "../outside.png".to_string())
+            .err()
+            .expect("应当拒绝");
 
         assert_eq!(error.code, "shot.outside");
         let _ = fs::remove_dir_all(&dir);
@@ -324,7 +461,10 @@ mod tests {
         let flow = dir.join("flow.json");
         fs::write(&flow, "{}").unwrap();
 
-        let error = read_shot(flow.display().to_string(), "flow.shots/0001-click.png".to_string())
+        let error = read_shot(
+            flow.display().to_string(),
+            "flow.shots/0001-click.png".to_string(),
+        )
             .err()
             .expect("应当失败");
 

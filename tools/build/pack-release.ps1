@@ -72,7 +72,7 @@ try {
     Say "-> 版本 $version"
 
     if (-not $SkipEditor) {
-        # Tauri 外壳：一个 exe，界面已经编在里面，不需要 .pri、语言目录、bootstrapper。
+        # Tauri 编辑器的界面资源已嵌入 exe。
         # 它要的是系统的 WebView2 运行时，安装程序会检查并提示（见 Installer.WebView2）。
         Say '-> 发布编辑器（Tauri release）'
         Push-Location 'src\KeyMouse.EditorUI'
@@ -87,7 +87,7 @@ try {
             Pop-Location
         }
 
-        if (Test-Path $editorUiOut) { Remove-Item $editorUiOut -Recurse -Force }
+        # 这里只更新发布文件。目录还可能存放本机的检查工具和报告。
         New-Item -ItemType Directory -Force -Path $editorUiOut | Out-Null
         Copy-Item 'src\KeyMouse.EditorUI\src-tauri\target\release\KeyMouse.Editor.exe' $editorUiOut -Force
     }

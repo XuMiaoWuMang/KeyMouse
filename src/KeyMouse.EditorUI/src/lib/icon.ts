@@ -11,6 +11,9 @@ export type IconName =
   | 'info'
   | 'check'
   | 'close'
+  | 'winMinimize' | 'winMaximize' | 'winRestore'
   | 'copy'
   | 'theme'
-  | 'pulse';
+  | 'pulse'
+  | 'graph' | 'crosshair' | 'plus' | 'file' | 'save' | 'saveAs'
+  | 'undo' | 'redo' | 'chevron' | 'more' | 'arrow' | 'terminal' | 'history' | 'test' | 'scan' | 'layout';

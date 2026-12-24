@@ -17,8 +17,7 @@
 | `KeyMouse.Core` | `src/KeyMouse.Core/Runtime/Commands.cs`、`Commands.Window.cs`、`FlowCommandExecutor.cs`、`Usage.cs`、`src/KeyMouse.Core/Product/Doctor.cs` | 保留稳定程序集入口并组合 Execution / Recording 与 doctor | `src/KeyMouse.Core/bin/Release/net10.0-windows/KeyMouse.Core.dll` |
 | `KeyMouse.Runner` | `src/KeyMouse.Runner/` | 常驻进程、作业、协议与命名管道 | `src/KeyMouse.Runner/bin/Release/net10.0-windows/KeyMouse.Runner.dll` |
 | `KeyMouse.Cli` | `src/KeyMouse.Cli/` | `KeyMouse.exe` 命令行入口 | `src/KeyMouse.Cli/bin/Release/net10.0-windows/KeyMouse.exe` |
-| 新编辑器 | `src/KeyMouse.EditorUI/src/`（Svelte/TS）、`src/KeyMouse.EditorUI/src-tauri/src/`（Rust） | Web UI 与 Tauri shell | `src/KeyMouse.EditorUI/src-tauri/target/release/KeyMouse.Editor.exe`；前端单独输出 `src/KeyMouse.EditorUI/dist/` |
-| 旧编辑器 | `src/KeyMouse.FlowEditor/` | WinUI 3 维护/兼容构建，不进入当前安装包 | `src/KeyMouse.FlowEditor/bin/Release/net10.0-windows10.0.26100.0/win-x64/KeyMouse.FlowEditor.exe` |
+| 编辑器 | `src/KeyMouse.EditorUI/src/`（Svelte/TS）、`src/KeyMouse.EditorUI/src-tauri/src/`（Rust） | Web UI 与 Tauri shell | `src/KeyMouse.EditorUI/src-tauri/target/release/KeyMouse.Editor.exe`；前端单独输出 `src/KeyMouse.EditorUI/dist/` |
 | Setup | `src/KeyMouse.Setup/` | 把发布载荷写入安装器 | solution build apphost：`src/KeyMouse.Setup/bin/Release/net10.0-windows/win-x64/KeyMouseSetup.exe`；发布暂存/最终包由 `pack-release.ps1` 生成到 `artifacts/setup/` 与 `artifacts/release/` |
 
 测试项目入口：`tests/KeyMouse.Tests/`（.NET 单测；apphost 为 `tests/KeyMouse.Tests/bin/Release/net10.0-windows/KeyMouse.Tests.exe`）、`tests/KeyMouse.E2E/`（CLI E2E）、`tests/KeyMouse.BackgroundProbe/`（后台控件独立验证）、`tests/KeyMouse.UIAccess.Tests/`、`tests/mcp/`、`tests/smoke/` 与 `tests/KeyMouse.SmokeTarget/`。
@@ -30,7 +29,7 @@
 | --- | --- | --- |
 | CLI、Core、Runner 或录制 | `dotnet build src/KeyMouse.Cli -c Release` | `dotnet run -c Release --project tests/KeyMouse.Tests` |
 | Svelte 与 Tauri 壳 | `pwsh tools/dev/editor-ui.ps1 package` | `pwsh tools/dev/editor-ui.ps1 check`、`pwsh tools/dev/editor-ui.ps1 test` |
-| WinUI 兼容项目或 Setup | `dotnet build KeyMouse.sln -c Release` | 安装器需另跑 `pwsh tools/build/pack-release.ps1` 测完整载荷 |
+| Setup | `dotnet build KeyMouse.sln -c Release` | 安装器需另跑 `pwsh tools/build/pack-release.ps1` 测完整载荷 |
 | 文档或流程契约 | `pwsh tools/dev/check-docs.ps1` | 用构建的 CLI 试运行相应示例 |
 
 环境要求见[开发入门](development.md)。独立 CLI、GUI 与安装器的发布目录见[构建工具](../tools/build.md)，桌面验收与无桌面验证的区别见[测试手册](testing.md)。

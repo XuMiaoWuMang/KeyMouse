@@ -149,12 +149,13 @@ pub fn validate_flow(app: AppHandle, path: String) -> Result<RunExit, String> {
 }
 
 #[tauri::command]
-pub fn run_flow(app: AppHandle, path: String) -> Result<(), String> {
+pub fn run_flow(app: AppHandle, path: String, elevated: Option<bool>) -> Result<(), String> {
+    let elevate = elevated.unwrap_or(false) && !crate::startup::is_elevated();
     clear_run_reports();
     // 先装全局停止键再起进程：注册失败就不该开始一段没人能叫停的播放。
     let hotkey = crate::hotkey::start(app.clone(), crate::hotkey::Action::Playback)?;
     *app.state::<RunState>().hotkey.lock().unwrap() = Some(hotkey);
-    if let Err(error) = spawn_streaming(&app, run_args(&path, false)) {
+    if let Err(error) = spawn_streaming_mode(&app, run_args(&path, false), elevate) {
         // 子进程没起来：把热键线程收掉，别让它占着组合键。
         let _ = app.state::<RunState>().hotkey.lock().unwrap().take();
         return Err(error.to_string());
@@ -167,8 +168,12 @@ pub fn run_flow(app: AppHandle, path: String) -> Result<(), String> {
 /// 播放与录制共用这一段：两者的差别只在参数，收尾方式一模一样
 /// （界面按下停止 → `run_cancel` → 杀整棵子树）。
 pub(crate) fn spawn_streaming(app: &AppHandle, args: Vec<String>) -> Result<(), String> {
+    spawn_streaming_mode(app, args, false)
+}
+
+fn spawn_streaming_mode(app: &AppHandle, args: Vec<String>, elevate: bool) -> Result<(), String> {
     let cli = cli_path_of()?;
-    let helper = installed_input_helper();
+    let helper = if crate::startup::is_elevated() { None } else { installed_input_helper() };
     let client = requires_client(&args);
     if client {
         let json = crate::schema::read_schema(&cli)?;
@@ -177,8 +182,12 @@ pub(crate) fn spawn_streaming(app: &AppHandle, args: Vec<String>) -> Result<(), 
             return Err(format!("{} 不支持客户区后台录制与回放。请更新配套 CLI；没有启动录制或发送输入。", cli.display()));
         }
     }
-    let args = input_execution_args(args, helper.as_deref(), client);
-    let bridged = args.first().is_some_and(|arg| arg == "--uiaccess-run");
+    let args = if elevate {
+        let mut routed = vec!["--editor-admin-run".to_owned()];
+        routed.extend(args);
+        routed
+    } else { input_execution_args(args, helper.as_deref(), client) };
+    let bridged = elevate || args.first().is_some_and(|arg| arg == "--uiaccess-run");
     let state = app.state::<RunState>();
     let (out_thread, err_thread) = {
         let mut slot = state.child.lock().unwrap();
@@ -188,8 +197,8 @@ pub(crate) fn spawn_streaming(app: &AppHandle, args: Vec<String>) -> Result<(), 
         // 播放与两种录制共用启动边界；确认槽位空闲后再清上一轮 HUD。
         // 否则先播放再录制时，旧结构化日志会遮住新的录制状态行。
         app.state::<crate::hud::HudLog>().clear();
-        let mut child = crate::process::cli_command(&cli)
-            .args(args)
+        let mut cmd = crate::process::cli_command(&cli);
+        let mut child = cmd.args(args)
             .env("KEYMOUSE_OUTPUT_ENCODING", "utf-8")
             // 让流程输出多一条“执行中”的行，HUD 才能在长步骤（例如等待）里显示当前操作；
             // 主输出面板会过滤掉这类行，命令行直接运行时则完全不会产生它们。
@@ -351,8 +360,22 @@ fn drain_output(stdout: std::thread::JoinHandle<()>, stderr: std::thread::JoinHa
 }
 
 fn pump<R: std::io::Read + Send + 'static>(stream: R, kind: &'static str, app: AppHandle) {
-    for line in BufReader::new(stream).lines().map_while(Result::ok) {
-        emit_line(&app, kind, &line);
+    if let Err(error) = read_output_lines(BufReader::new(stream), |line| emit_line(&app, kind, line)) {
+        crate::crashlog::write(&format!("读取播放日志 {kind} 失败：{error}"));
+    }
+}
+
+// One legacy-encoded diagnostic must not discard all subsequent UTF-8 HUD events.
+fn read_output_lines(mut stream: impl BufRead, mut emit: impl FnMut(&str)) -> std::io::Result<()> {
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if stream.read_until(b'\n', &mut bytes)? == 0 { return Ok(()); }
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+            if bytes.last() == Some(&b'\r') { bytes.pop(); }
+        }
+        emit(&String::from_utf8_lossy(&bytes));
     }
 }
 
@@ -406,18 +429,37 @@ fn input_execution_args(args: Vec<String>, helper: Option<&std::path::Path>, cli
     routed
 }
 
-/// 命令行位置由 `layout::runtime_info` 已经算过一遍；这里再问一次而不是缓存，
-/// 是为了让"换了 KEYMOUSE_CLI 重开窗口"这种操作立刻生效。
+/// Every child uses the same capability-checked CLI as the settings dialog.
 pub(crate) fn cli_path_of() -> Result<std::path::PathBuf, String> {
-    let info = crate::layout::runtime_info();
-    info.cli_path.map(std::path::PathBuf::from).ok_or_else(|| {
-        "没找到 KeyMouse.exe：先跑 pwsh tools\\dev\\km.ps1 d，或用 KEYMOUSE_CLI 指定".to_string()
-    })
+    crate::layout::editor_cli()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{drain_output, read_latest_report, run_args};
+    #[test]
+    fn malformed_preamble_does_not_hide_live_hud_steps() {
+        let log = crate::hud::HudLog::default();
+        let mut bytes = vec![0xc1, 0xf7, b'\r', b'\n']; // legacy CP936 prefix
+        let mut expected = Vec::new();
+        for (seq, status) in [(1, "current"), (2, "done")] {
+            let event = serde_json::json!({"seq":seq,"index":1,"scopeId":"root","kind":"step","id":"s1",
+                "origin":"1","command":"等待文字","status":status,"total":null});
+            let row = format!("@keymouse-hud/v1 {event}");
+            bytes.extend_from_slice(row.as_bytes());
+            bytes.extend_from_slice(b"\r\n");
+            expected.push(row);
+        }
+        let mut snapshots = Vec::new();
+        super::read_output_lines(&bytes[..], |line| {
+            log.push(line);
+            snapshots.push(log.snapshot());
+        }).unwrap();
+        assert_eq!(snapshots.len(), 3);
+        assert_eq!(snapshots[1], vec![expected[0].clone()]);
+        assert_eq!(snapshots[2], vec![expected[1].clone()]);
+    }
+
     fn input_execution_args(args: Vec<String>, helper: Option<&std::path::Path>) -> Vec<String> {
         let client = super::requires_client(&args);
         super::input_execution_args(args, helper, client)

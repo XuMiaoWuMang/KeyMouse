@@ -9,7 +9,7 @@ internal interface IFlowDesktop
     bool IsFront(string process);
     (int X, int Y)? WindowOrigin(WindowInfo window);
     void Validate(WindowInfo? window, bool windowSpace, (int X, int Y, int W, int H) rect);
-    (string Text, double? Confidence, LineInfo[] Lines) Read(WindowInfo? window, bool windowSpace, (int X, int Y, int W, int H) rect);
+    (string Text, double? Confidence, LineInfo[] Lines) Read(WindowInfo? window, bool windowSpace, (int X, int Y, int W, int H) rect, CancellationToken token);
 }
 
 internal sealed class NativeFlowDesktop : IFlowDesktop
@@ -28,6 +28,6 @@ internal sealed class NativeFlowDesktop : IFlowDesktop
     {
         if (window == null) Probe.ValidateScreenRegion(rect); else Probe.ValidateRegion(window, windowSpace, rect);
     }
-    public (string Text, double? Confidence, LineInfo[] Lines) Read(WindowInfo? window, bool windowSpace, (int X, int Y, int W, int H) rect) =>
-        window == null ? Probe.ReadOnceScreen(rect) : Probe.ReadOnce(window, windowSpace, rect, windowSpace ? "screen" : "print");
+    public (string Text, double? Confidence, LineInfo[] Lines) Read(WindowInfo? window, bool windowSpace, (int X, int Y, int W, int H) rect, CancellationToken token) =>
+        window == null ? Probe.ReadOnceScreen(rect, token: token) : Probe.ReadOnce(window, windowSpace, rect, windowSpace ? "screen" : "print", token: token);
 }

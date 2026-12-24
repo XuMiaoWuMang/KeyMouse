@@ -240,6 +240,7 @@ internal sealed class FlowDocument
             Region = probe.Region,
             Match = probe.Match,
             MaxErrors = probe.MaxErrors,
+            AttemptTimeoutMs = probe.AttemptTimeoutMs,
         };
 
         string? Fill(string? value) => string.IsNullOrEmpty(value) ? value : Expand(value, frame);

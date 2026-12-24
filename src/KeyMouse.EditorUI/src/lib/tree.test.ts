@@ -12,6 +12,7 @@ import {
   moveAt,
   moveNodes,
   originOf,
+  pathOfOrigin,
   removeAt,
   replaceAt,
   samePath,
@@ -50,6 +51,29 @@ describe('tree paths', () => {
     expect(originOf(steps, [{ branch: 'steps', index: 0 }, { branch: 'steps', index: 1 }])).toBe('1.2');
     expect(originOf(steps, [{ branch: 'steps', index: 0 }, { branch: 'else', index: 0 }])).toBe('1.e1');
   });
+
+  it('按真实步号定位任意深度的分支步骤', () => {
+    const steps: FlowStep[] = [{
+      type: 'if', cond: 'true',
+      else: [{ type: 'repeat', steps: [{ type: 'sleep', ms: 1 }, { type: 'sleep', ms: 2 }] }],
+    }];
+    expect(pathOfOrigin(steps, '1.e1.2')).toEqual([
+      { branch: 'steps', index: 0 }, { branch: 'else', index: 0 }, { branch: 'steps', index: 1 },
+    ]);
+  });
+
+  it('子流程里的失败定位到当前文档内的调用行', () => {
+    const steps: FlowStep[] = [{ type: 'if', cond: 'true', else: [{ type: 'call', flow: 'child.json' }] }];
+    const expected: NodePath = [{ branch: 'steps', index: 0 }, { branch: 'else', index: 0 }];
+    expect(pathOfOrigin(steps, '1.e1.4.e2.1')).toEqual(expected);
+    expect(pathOfOrigin(steps, '1.e1')).toEqual(expected);
+    expect(pathOfOrigin(steps, '1.e1.e2')).toBeNull();
+  });
+
+  it.each(['', 'e1', '01', '1.0', '1.2\n', '1.9007199254740992', '1.e2', '1.1.2', '2.1'])(
+    '不把无效来源选成当前文件的其他步骤：%s',
+    (origin) => expect(pathOfOrigin(flow(), origin)).toBeNull(),
+  );
 });
 
 describe('tree edits', () => {

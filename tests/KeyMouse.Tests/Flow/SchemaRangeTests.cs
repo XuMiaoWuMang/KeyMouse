@@ -29,6 +29,15 @@ internal static class SchemaRangeTests
             !FlowSchema.TryGetNumberRule("wait-text", "text", out _)
             && !FlowSchema.TryGetShapeNumberRule("when", "match", out _));
 
+        Harness.Check("各识字步骤和条件都声明单次等待范围及默认值",
+            new[] { "wait-text", "click-text", "read-text" }.All(s => FlowSchema.TryGetNumberRule(s, "attemptTimeoutMs", out var r) && r == new NumberRule(1, 600000, 10000)) &&
+            new[] { "when", "probe" }.All(s => FlowSchema.TryGetShapeNumberRule(s, "attemptTimeoutMs", out var r) && r == new NumberRule(1, 600000, 10000)));
+        Harness.Check("单次超时不能为零或超出范围；操作总时限可短于单次时限",
+            !Accepted("""{"type":"wait-text","text":"OK","region":{"space":"screen","width":20,"height":20},"attemptTimeoutMs":0}""") &&
+            Accepted("""{"type":"assert","cond":"text('OK')","probe":{"region":{"space":"screen","width":20,"height":20},"attemptTimeoutMs":600000}}""") &&
+            !Accepted("""{"type":"assert","cond":"text('OK')","probe":{"region":{"space":"screen","width":20,"height":20},"attemptTimeoutMs":600001}}""") &&
+            Accepted("""{"type":"read-text","into":"label","region":{"space":"screen","width":20,"height":20},"timeoutMs":50,"attemptTimeoutMs":100}"""));
+
         Harness.Check("没填时用契约默认值（Fallback 优先取 default）",
             interval.Fallback(999) == 1000 && interval.Fallback(20) == 1000);
 

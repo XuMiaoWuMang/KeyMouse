@@ -16,7 +16,7 @@ export function insertAfter(steps: readonly FlowStep[], index: number, step: Flo
 }
 
 /**
- * 往第 `index` 步（一个分组）里追加一个子步骤。这是老外壳的行为：
+ * 往第 `index` 步（一个分组）里追加一个子步骤：
  * 选中 `repeat` / `foreach` / `call` 那一行再点一个动作，新步骤进组，而不是插在组后面。
  *
  * 组里原本没有 `steps` 时新建一个——空组也能被这一下填上。
@@ -54,7 +54,7 @@ export function removeAt(steps: readonly FlowStep[], index: number): FlowStep[] 
 }
 
 /**
- * 复制第 `index` 步，副本插在它后面（老外壳的「复制这一步」）。
+ * 复制第 `index` 步，副本插在它后面。
  *
  * 深拷贝一份：直接放同一个对象引用的话，改副本会连带改原件——撤销栈是序列化快照，
  * 两份"看起来一样"的步骤共用一个对象时，那条历史就说不清了。

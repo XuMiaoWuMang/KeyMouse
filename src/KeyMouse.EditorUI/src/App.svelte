@@ -8,11 +8,17 @@
   import Icon from './lib/Icon.svelte';
   import Settings from './Settings.svelte';
   import FileToolbar from './lib/FileToolbar.svelte';
+  import WindowClose from './lib/WindowClose.svelte';
+  import WorkspaceHome from './lib/WorkspaceHome.svelte';
+  import WorkspaceRail from './lib/WorkspaceRail.svelte';
+  import example from '../../../samples/demo-flow.json';
+  import schemaText from '../../KeyMouse.Core.Flow.Validation/flow.schema.json?raw';
+  import { desktop } from './lib/desktop';
   import Inspector from './lib/Inspector.svelte';
   import ChildFlow from './lib/ChildFlow.svelte';
   import { discardChildSessions } from './lib/childflow';
   let childDirty: Record<string, boolean> = {};
-  import { clientPlaybackOnly } from './lib/clientPlayback';
+  import { minimizeForRun, restoreAfterRun } from './lib/runWindow';
   let documentEpoch = 0;
   $: hasChildDirty = Object.values(childDirty).some(Boolean);
   function updateChildDirty(key: string, value: boolean, epoch = documentEpoch) { if (epoch === documentEpoch) childDirty = { ...childDirty, [key]: value }; }
@@ -31,7 +37,7 @@
   selectionAfterRemove,
 } from './lib/edit';
   import { parseRunProgress, progressText, type RunProgress } from './lib/progress';
-  import { firstFailure, resultsFromReport, runConclusion, runHint, runIsBad, type StepResult } from './lib/run';
+  import { firstFailure, firstReportFailure, resultsFromReport, runConclusion, runHint, runIsBad, type ReportFailure, type StepResult } from './lib/run';
   import { pickSpaceLabel } from './lib/pick';
   import { applyPickedField, editStepField, type PickResult } from './lib/pickField';
   import { childVisible, filterSteps, matchesFilter } from './lib/filter';
@@ -58,7 +64,7 @@
     spanOf,
     type Section,
   } from './lib/sections';
-  import { MIN_RUN, runAtHead, runSelection } from './lib/runs';
+  import { isRunStep, MIN_RUN, runAtHead, runSelection } from './lib/runs';
   import { QUICK_TYPES, STEP_TEMPLATES, STEP_CATEGORY_LABELS, categoryOf, makeStep, missingHint, missingOf, templatesInCategory } from './lib/steps';
   import {
     branchesOf,
@@ -72,6 +78,7 @@
     type StepType,
   } from './lib/model';
   import FlowCanvas from './lib/FlowCanvas.svelte';
+  import StepList from './lib/StepList.svelte';
   import {
     allNodes,
     appendToBranch,
@@ -82,6 +89,7 @@
     moveAt,
     moveNodes,
     originOf as originOfPath,
+    pathOfOrigin,
     pathKey,
     removeAt as removeNodeAt,
     removeNodes,
@@ -94,6 +102,7 @@
 
   type RuntimeInfo = {
     cliPath: string | null;
+    cliError?: string | null;
     cliVersion: string | null;
     environment: 'development' | 'installed' | 'unknown';
     repoRoot: string | null;
@@ -173,14 +182,12 @@
    */
   $: trouble =
     lines.some((item) => item.stream === 'err') ||
-    (runtime !== null && (runtime.elevated || !runtime.cliPath));
+    (runtime !== null && !runtime.cliPath);
 
   $: troubleText = !runtime
     ? '外壳没连上（浏览器预览时正常）。出问题请打包诊断信息。'
-    : runtime.elevated
-      ? '编辑器是提权运行的（不该如此）。打包诊断信息能一起带出去。'
-      : !runtime.cliPath
-        ? '没找到命令行 KeyMouse.exe。打包诊断信息里有它找过的位置。'
+    : !runtime.cliPath
+        ? runtime.cliError || '没找到命令行 KeyMouse.exe。打包诊断信息里有它找过的位置。'
         : '有步骤报错了。点右上角 ··· → 打包诊断信息（或按 Ctrl+Shift+D）。';
   async function followOutput(): Promise<void> {
     if (!outputStick) return;
@@ -253,7 +260,50 @@
   let jsonOpen = false;
   let moreOpen = false;
   /** 当前页面：流程图 / 设置。设置是整页替换，不是弹窗——它内容多，弹窗装不下。 */
-  let view: 'flow' | 'settings' = 'flow';
+  type View = 'flow' | 'settings';
+  type EditorView = 'list' | 'canvas';
+  let editorView: EditorView = 'list';
+  let canvasVisited = false;
+  let stepList: StepList | undefined;
+  let flowCanvas: FlowCanvas | undefined;
+  async function switchEditorView(next: EditorView) {
+    if (next === editorView) return;
+    editorView = next;
+    if (next === 'canvas') {
+      canvasVisited = true;
+      await tick();
+      if (editorView === 'canvas' && selectedPath) await flowCanvas?.reveal(selectedPath);
+    }
+  }
+
+  async function openSelectedChild() {
+    const target = selectedPath;
+    if (!target) return;
+    await switchEditorView('canvas');
+    if (editorView === 'canvas' && samePath(selectedPath, target)) flowCanvas?.openChild(target);
+  }
+  let view: View = 'flow';
+  let previousView: View = 'flow';
+  let returningFromSettings = false;
+  $: if (view !== previousView) {
+    returningFromSettings = previousView === 'settings';
+    previousView = view;
+  }
+  let homeOpen = false;
+  let settingsCategory = '外观';
+  function navigate(target: typeof view, home = false) {
+    closePopups();
+    helpOpen = false;
+    if (target === 'settings' && view !== 'settings') settingsCategory = '外观';
+    if (target === 'flow') {
+      homeOpen = home;
+      if (home && desktop) void loadRecent();
+    }
+    view = target;
+  }
+  async function openRecentFile(file: string) {
+    if (await confirmDiscard()) await loadFrom(file);
+  }
   /** 列表过滤：按类型或摘要里的字找一步。空串表示不过滤。 */
   let filter = "";
   /** 过滤框的 DOM：Ctrl+F 要能把光标直接放进去。 */
@@ -277,7 +327,7 @@
   /** 流程格式的契约；拿到之前检查器只显示"正在读契约"。 */
   let schema: FlowSchema | null = null;
 
-  /** 哪些分组步是展开的。不在表里 = 收起（老外壳的默认也是收起）。 */
+  /** 哪些分组步是展开的。不在表里 = 收起。 */
   let expanded: Record<number, boolean> = {};
 
   /**
@@ -299,7 +349,7 @@
   // 录制期间主窗口缩成一条细带：那时候用户要操作的是别的窗口，
   // 编辑器那两栏只会挡路；而工具栏一旦被盖住，「停止」就摸不到了。
   let mini = false;
-  /** 开始录制/播放时把编辑器藏起来；日志 HUD 在左上角显示进度，结束再回来。 */
+  /** 取点时暂时隐藏主窗口，以免遮挡目标。播放和录制只最小化。 */
   let windowAction: Promise<void> = Promise.resolve();
   let windowHidden = false;
 
@@ -341,17 +391,65 @@
   /** 跑到第几步了；命令行没报编号时保持 null（不猜）。 */
   let progress: RunProgress | null = null;
 
-  /**
-   * 每一步跑成什么样，按**行下标**存（只有"没有分组步"的流程才敢这么存）。
-   * 命令行的编号是执行序号：分组步会展开、子流程会内联，一次播放的 3 号可能不是第 3 行。
-   * 所以这里只在流程里没有 repeat / foreach / call 时才把结果标到行上——那种流程里
-   * 执行顺序和显示顺序才是同一件事。分组流程仍旧看底部的「跑到第 n/N 步」。
-   */
+  /** 报告用文档位置标记结果，同一步的执行次数不会改变它在编辑器的位置。 */
   let results: Record<string, StepResult> = {};
-  /** 这一轮是不是试运行：行上的结果要标出来，否则和真跑长得一模一样。 */
-  let runIsDry = false;
-  /** 这一轮跑的是临时副本（改动没保存）：结束提示时要说清楚，免得人以为文件已经被跑过。 */
-  let scratchRun = false;
+  type RunSnapshot = { sequence: number; epoch: number; steps: FlowStep[]; dry: boolean };
+  let runSequence = 0;
+  let playbackRun: RunSnapshot | null = null;
+  let failedStep: { path: NodePath; failure: ReportFailure; dry: boolean } | null = null;
+  $: selectedFailure = failedStep && samePath(selectedPath, failedStep.path) ? failedStep : null;
+
+  function clearRunResults() {
+    results = {};
+    failedStep = null;
+  }
+
+  function finishRun(run: RunSnapshot, code: number | null, cancelled: boolean, report: string) {
+    if (run.sequence !== runSequence || run.epoch !== documentEpoch) return;
+    const fromReport = resultsFromReport(report, run.dry);
+    const failure = !cancelled && code !== 0 ? firstReportFailure(report) : null;
+    if (run.steps === steps) {
+      const target = failure ? pathOfOrigin(steps, failure.origin) : null;
+      if (failure && target) {
+        failedStep = { path: target, failure, dry: run.dry };
+        const label = `退出码 ${failure.code}`;
+        fromReport[originOfPath(steps, target)] = {
+          ok: false, dry: run.dry, text: failure.reason ? `${label}：${failure.reason}` : label,
+        };
+      }
+      results = fromReport;
+    }
+    note(runConclusion(code, cancelled, run.dry, failure?.reason || firstFailure(fromReport)), runIsBad(code, cancelled));
+  }
+
+  async function revealStep(target: NodePath, focus = false) {
+    const group = containingRunKey(target);
+    if (group && !openRuns.includes(group)) openRuns = [...openRuns, group];
+    selectPath(target);
+    await tick();
+    if (!samePath(selectedPath, target)) return;
+    if (editorView === 'list') await stepList?.reveal(target, focus);
+    else await flowCanvas?.reveal(target, focus);
+  }
+
+  function containingRunKey(target: NodePath): string | null {
+    const last = target.at(-1);
+    if (!last) return null;
+    const parent = target.slice(0, -1);
+    const sequence = sequenceOf(steps, parent, last.branch);
+    if (!isRunStep(sequence[last.index])) return null;
+    let head = last.index;
+    while (head > 0 && isRunStep(sequence[head - 1])) head -= 1;
+    const headPath = [...parent, { branch: last.branch, index: head }];
+    return runAtHead(steps, headPath) ? pathKey(headPath) : null;
+  }
+
+  function locateFailure() {
+    if (!failedStep) return;
+    const target = failedStep.path;
+    navigate('flow');
+    void revealStep(target, true);
+  }
 
   /** 右键菜单：在哪个行、屏幕上的哪个点。`null` 表示没开。 */
   let rowMenu: { index: number; x: number; y: number; child?: number } | null = null;
@@ -448,6 +546,10 @@ function branchOffset(index: number, branchIndex: number): number {
   const historyEntry = () => ({json:JSON.stringify(doc), sections:sections.map(section => ({...section}))});
 
   onMount(async () => {
+    if (!desktop) {
+      schema = schemaFrom(schemaText);
+      return;
+    }
     void loadSchema();
     void loadRecent();
     void loadLongPress();
@@ -478,19 +580,12 @@ function branchOffset(index: number, branchIndex: number): number {
     }
   }
 
-  // 关闭窗口时外壳会问界面一句"能关吗"：脏了就先确认，再让它关。
   onMount(() => {
     window.addEventListener('keymouse:open-path', onOpenPathRequest);
     const stops: (() => void)[] = [() => window.removeEventListener('keymouse:open-path', onOpenPathRequest)];
     let mounted = true;
     const keep = (p: Promise<() => void>) =>
       void p.then((unlisten) => mounted ? stops.push(unlisten) : unlisten()).catch(() => undefined);
-
-    keep(
-      listen('shell://close-requested', async () => {
-        if (await confirmDiscard()) await invoke('close_window').catch(() => undefined);
-      }),
-    );
 
     // 第二次启动（双击另一个流程文件）会被外壳拦下，转成这个事件：
     // 有未保存的改动就先问一句，问完再打开——和点「打开」走同一条路。
@@ -521,7 +616,7 @@ function branchOffset(index: number, branchIndex: number): number {
         paused = false;
         progress = null;
         const { code, cancelled } = event.payload;
-        void restoreEditorWindow();
+        void restoreAfterRun();
         void invoke('hide_hud').catch(() => undefined);
 
         // 录制共用同一条子进程通道：结束时该做的是"把刚录出来的文件打开"，
@@ -540,23 +635,17 @@ function branchOffset(index: number, branchIndex: number): number {
           return;
         }
 
+        const run = playbackRun;
+        playbackRun = null;
+        if (!run) return;
+        if (!cancelled && code === 1223) { note('管理员播放已取消。'); return; }
+
         // 结果从报告里读：报告按文档结构给出每一行的 origin，分组步展开多少次都落回同一行。
         // 读不到报告（老版本命令行、临时目录不可写）就保留空结果，比编一个更诚实。
         // 结论里那句"为什么"要用报告里第一步失败自己的说法，所以先读报告再下结论。
         void invoke<string>('read_run_report')
-          .then((text) => {
-            const fromReport = resultsFromReport(text, runIsDry);
-            if (Object.keys(fromReport).length > 0) results = fromReport;
-            note(
-              runConclusion(code, cancelled, runIsDry, firstFailure(fromReport)),
-              runIsBad(code, cancelled),
-            );
-          })
-          .catch(() => {
-            // `read_run_report` 读不到文件时返回空串、不会 reject，所以这条路其实摸不到；
-            // 留着只是防它哪天改成会 reject 的写法。
-            note(runConclusion(code, cancelled, runIsDry), runIsBad(code, cancelled));
-          });
+          .catch(() => '')
+          .then((report) => finishRun(run, code, cancelled, report));
       }),
     );
 
@@ -590,8 +679,6 @@ function branchOffset(index: number, branchIndex: number): number {
     };
   });
 
-  // 外壳不知道界面里发生了什么，脏标记得推给它；它只负责在关窗前问一句。
-  $: syncDirty(dirty || hasChildDirty);
 
 /**
  * 窗口标题跟着文件和脏标记走：任务栏上光看「KeyMouse 流程编辑器」分不出开的是哪一份，
@@ -603,7 +690,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
   $: currentShot = current?.shot ?? null;
   // 选中带证据的步骤时才去读那张图；没存过盘就没有可比对的相对路径。
   $: void loadPreview(currentShot, path, documentEpoch);
-  $: fileLabel = path ? baseName(path) : '还没有打开流程';
+  $: fileLabel = path ? baseName(path) : '未命名流程';
   $: canSave = doc !== null && dirty;
 
   /** 记一条"刚才发生了什么"。成功的消息只落到底部那行，失败了才把输出面板展开——
@@ -839,6 +926,9 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
 
   function useDocument(next: FlowDocument, filePath: string | null) {
     documentEpoch += 1;
+    homeOpen = false;
+    editorView = 'list';
+    canvasVisited = false;
     discardChildSessions();
     childDirty = {};
     normalizeKeySteps(next.steps);
@@ -854,9 +944,8 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
     fitToken += 1;
     paletteOpen = false;
     // 换文件时把上一份的运行痕迹清掉；否则新画布会挂着旧报告的 ✓/✗。
-    results = {};
+    clearRunResults();
     progress = null;
-    runIsDry = false;
     dirty = filePath === null;
     savedJson = JSON.stringify(next);
     // 分组是跟着文件走的：换了一份文件就换一套分组头。异步捞，捞不到就先空着。
@@ -936,7 +1025,8 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
     if (!(await confirmDiscard())) return;
     const base = runtime?.repoRoot;
     if (!base) {
-      note('安装版没有示例文件；示例只在仓库里（samples\\demo-flow.json）', true);
+      useDocument(adopt(structuredClone(example)), null);
+      note(desktop ? '已打开示例副本；保存可保留这份流程。' : '已打开示例副本，可以查看和编辑步骤。');
       return;
     }
     await loadFrom(`${base}\\samples\\demo-flow.json`);
@@ -992,6 +1082,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
   /** 会丢东西的动作才问一句；别的一律写进底部输出。 */
   async function confirmDiscard(): Promise<boolean> {
     if (!dirty && !hasChildDirty) return true;
+    if (!desktop) return window.confirm('这份流程还没保存，继续会丢掉改动。');
     const { ask } = await import('@tauri-apps/plugin-dialog');
     return await ask(hasChildDirty ? '展开的子流程还有改动未保存，继续会丢掉这些改动。请在子流程区域保存。' : '这份流程还没保存，继续会丢掉改动。', {
       title: '还没保存',
@@ -1007,7 +1098,8 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
    * 两条路都要求"已经存成文件"：命令行读的是磁盘上的 JSON，界面里改到一半的东西
    * 它看不见。与其在后台偷偷写一份临时文件、让报错里的行号对不上界面，不如直接说清楚。
    */
-  async function startRun(dryRun: boolean): Promise<void> {
+  async function startRun(dryRun: boolean, elevated = false): Promise<void> {
+    if (!desktop || (homeOpen && doc)) return;
   /**
    * 第一条缺必填项的步骤（顶层与分组里的都算）。播放前用它拦一下，别让命令行去报错。
    * 判据是 missingOf（lib/steps.ts），与抽屉顶部那句「还缺 …」同源。
@@ -1051,14 +1143,13 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
           `第 ${incomplete.origin} 步（${incomplete.label}）还缺 ${incomplete.missing.join('、')}：补齐再播放，或者先按 Ctrl+Enter 试运行看看`,
           true,
         );
-        selected = incomplete.path[0]?.index ?? 0;
-        selectPath(incomplete.path);
+        void revealStep(incomplete.path);
         return;
       }
     }
 
     // 命令行只认文件，但"加两步试试"不该被逼着先存盘：没路径或改过没保存时，
-    // 把当前编辑内容写成临时副本去跑（老外壳也是这么做的），绝不覆盖正在编辑的文件。
+    // 把当前编辑内容写成临时副本去跑，绝不覆盖正在编辑的文件。
     let target = path;
     const scratch = !path || dirty;
     // call 路径相对于父文件；临时副本会改变其目录，不能悄悄换到临时目录查找。
@@ -1066,6 +1157,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
       note('包含子流程调用：请先保存父流程，再试运行或播放，以保留相对路径', true);
       return;
     }
+    const run: RunSnapshot = { sequence: ++runSequence, epoch: documentEpoch, steps, dry: dryRun };
     if (scratch) {
       try {
         target = await invoke<string>('write_scratch_flow', { text: serialize() });
@@ -1074,12 +1166,12 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
         return;
       }
     }
+    if (run.sequence !== runSequence || run.epoch !== documentEpoch || run.steps !== steps) return;
 
     lines = [];
-    results = {};
+    clearRunResults();
     progress = null;
     outputOpen = true;
-    runIsDry = dryRun;
 
     if (dryRun) {
       busy = true;
@@ -1090,15 +1182,8 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
         });
         // 试运行也是 `run --dry-run --report`，报告一样会写出来；不读它的话，
         // 行上没有结果，结论里也只有"退出码 3"这种没有下文的话。
-        const fromReport = resultsFromReport(
-          await invoke<string>('read_run_report').catch(() => ''),
-          true,
-        );
-        if (Object.keys(fromReport).length > 0) results = fromReport;
-        note(
-          runConclusion(result.code, result.cancelled, true, firstFailure(fromReport)),
-          runIsBad(result.code, result.cancelled),
-        );
+        const report = await invoke<string>('read_run_report').catch(() => '');
+        finishRun(run, result.code, result.cancelled, report);
       } catch (e) {
         note(`试运行没起来：${e}`, true);
       } finally {
@@ -1108,19 +1193,20 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
     }
 
     try {
-      // 先把日志窗和藏好的主窗口准备好，再启动命令行：流程可能 100ms 就失败退出，
+      // 先准备日志窗并最小化主窗口，再启动命令行：流程可能 100ms 就失败退出，
       // 反过来做会出现“退出了以后日志窗才冒出来”的鬼影。
-      await invoke('show_hud').catch((e) => note(`日志窗没起来：${e}`, true));
+      playbackRun = run;
       running = true;
       paused = false;
-      scratchRun = scratch;
-      if (!clientPlaybackOnly(steps)) await hideEditorWindow();
-      await invoke('run_flow', { path: target });
-      note(runHint(false) + (scratch ? '（跑的是临时副本，磁盘上的文件没动）' : ''));
+      await invoke('show_hud').catch((e) => note(`日志窗没起来：${e}`, true));
+      await minimizeForRun();
+      await invoke('run_flow', { path: target, elevated });
+      if (playbackRun === run) note(runHint(false) + (scratch ? '（跑的是临时副本，磁盘上的文件没动）' : ''));
     } catch (e) {
+      playbackRun = null;
       running = false;
       note(`播放没起来：${e}`, true);
-      await restoreEditorWindow();
+      await restoreAfterRun();
       void invoke('hide_hud').catch(() => undefined);
     }
   }
@@ -1177,6 +1263,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
       return;
     }
 
+    if (!(await confirmDiscard())) return;
     recordingKind = kind;
     const label = recordingLabels[kind];
     const { save } = await import('@tauri-apps/plugin-dialog');
@@ -1188,22 +1275,22 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
     if (!target) return;
 
     lines = [];
-    results = {};
+    runSequence += 1;
+    clearRunResults();
     progress = null;
     outputOpen = true;
     recordingPath = target;
     recordMode = elevated ? 'elevated' : 'self';
     running = true;
-    // 先把主窗口让开，再让录制命令行上钩子：录到一半才藏，会把开头的鼠标轨迹录成"点编辑器"。
-    if (!elevated) await hideEditorWindow();
     try {
+      await minimizeForRun(); // 确认保存位置后、安装录制钩子前让开主窗口。
       await invoke(elevated ? 'record_flow_elevated' : 'record_flow', { outPath: target, durationMs: 0, mode: kind });
       if (recordingPath === target) note(`${label}：${elevated ? 'UAC 确认后开始，' : ''}按 Ctrl+Alt+Q 停止`);
     } catch (e) {
       running = false;
       recordingPath = null;
       recordMode = null;
-      await restoreEditorWindow();
+      await restoreAfterRun();
       void invoke('hide_hud').catch(() => undefined);
       note(`录制没起来：${e}`, true);
     }
@@ -1255,6 +1342,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
 
   /** 录制结束后把文件读进来；读不出来就把原因摆出来，别让人对着一份空流程猜。 */
   async function adoptRecording(target: string): Promise<void> {
+    busy = true;
     try {
       const file = await invoke<{ path: string; text: string; json: unknown }>('open_flow', {
         path: target,
@@ -1262,10 +1350,10 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
       useDocument(adopt(file.json), file.path);
       // 刚录出来的文件就是它本来的样子，没有未保存的改动。
       dirty = false;
-      note(`录了 ${steps.length} 步，已经打开`);
+      if (!file.json || !doc?.steps.length) { note('本次没有录到动作，已打开原稿'); return; }
     } catch (e) {
       note(`录制结束了，但没读到文件：${e}`, true);
-    }
+    } finally { busy = false; }
   }
 
   function rowNumber(index: number): string {
@@ -1289,10 +1377,6 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
     STEP_TEMPLATES.some((t) => t.group === g && !quickTypes.has(t.type))
   );
 
-  function syncDirty(value: boolean) {
-    void invoke('set_dirty', { dirty: value }).catch(() => undefined);
-  }
-
   // ── 撤销 / 重做 ────────────────────────────────────────
 
   /** 记一份"改之前的文档"。任何会改 steps 的动作都先调它。 */
@@ -1308,6 +1392,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
     const next = JSON.parse(json) as FlowDocument;
     normalizeKeySteps(next.steps ?? []);
     documents.open(next);
+    clearRunResults();
     selected = Math.min(selected, Math.max(steps.length - 1, 0));
     const invalidPrimary = selectedPath && !stepAt(steps, selectedPath);
     selection.retain(steps);
@@ -2128,14 +2213,24 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
     const shift = event.shiftKey;
     const key = event.key.toLowerCase();
 
+    // A modal owns its input (including Esc, Tab and undo); never run a canvas shortcut behind it.
+    if (element?.closest('dialog[open]')) {
+      if (key === 'f5' || (mod && ['s', 'o', 'n', ',', 'enter'].includes(key))) event.preventDefault();
+      return;
+    }
+
+    if (view !== 'flow') {
+      if (key === 'escape' || (mod && key === ',')) { event.preventDefault(); view = 'flow'; }
+      return;
+    }
     if (mod && key === 's') {
       event.preventDefault();
-      void saveFlow();
+      if (desktop && !busy && !homeOpen) { if (shift) void saveAs(); else void saveFlow(); }
       return;
     }
     if (mod && key === 'o') {
       event.preventDefault();
-      void openFlow();
+      if (desktop && !busy) void openFlow();
       return;
     }
     if (mod && key === 'n') {
@@ -2145,29 +2240,28 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
     }
     if (mod && key === 'z') {
       event.preventDefault();
-      if (event.shiftKey) redo();
-      else undo();
+      if (!homeOpen) { if (shift) redo(); else undo(); }
       return;
     }
     if (mod && key === 'y') {
       event.preventDefault();
-      redo();
+      if (!homeOpen) redo();
       return;
     }
-    // F5 跑一遍；试运行是 Ctrl+Enter。老外壳的按钮上写着 F5，用惯了会直接按；
+    // F5 跑一遍；试运行是 Ctrl+Enter。
     // 跑着的时候什么都不做，免得把正在跑的那条顶掉。
     //
     // 为什么试运行不跟 Ctrl+F5：WebView2 把 Ctrl+F5 当"强制刷新"自己吃掉了，
     // 页面会重载、文档跟着没了（实测过一次，界面回到"还没有打开流程"）。
     if (key === 'f5') {
       event.preventDefault();
-      if (running) return;
+      if (running || !doc || homeOpen) return;
       void startRun(false);
       return;
     }
     if (mod && key === 'enter') {
       event.preventDefault();
-      if (running) return;
+      if (running || !doc || homeOpen) return;
       void startRun(true);
       return;
     }
@@ -2175,6 +2269,8 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
     // Ctrl+Shift+A：打开画布的添加面板（和旧版「更多」同一个手势）。
     if (event.ctrlKey && event.shiftKey && key === 'a') {
       event.preventDefault();
+      if (!doc) { void newFlow().then(() => { paletteOpen = true; }); return; }
+      homeOpen = false;
       paletteOpen = true;
       return;
     }
@@ -2182,24 +2278,19 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
     // Ctrl+,：设置页（和大多数编辑器一致，不占别的组合）。
     if (mod && key === ',') {
       event.preventDefault();
-      view = view === 'settings' ? 'flow' : 'settings';
+      navigate('settings');
       return;
     }
 
-    // 设置页里 Esc 等于"返回流程"，别让用户去找返回按钮。
-    if (view === 'settings' && key === 'escape' && !mod) {
-      event.preventDefault();
-      view = 'flow';
-      return;
-    }
     // Ctrl+Shift+D：把诊断信息打包出来。报问题时给用户一个不用翻菜单的入口。
     if (mod && shift && key === 'd') {
       event.preventDefault();
-      void collectDiagnostics();
+      if (desktop && !busy) void collectDiagnostics();
       return;
     }
 
     if (key === 'escape') {
+      if (recordMenuOpen) { recordMenuOpen = false; return; }
       if (helpOpen) {
         helpOpen = false;
         return;
@@ -2213,7 +2304,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
         quickAdd = null;
         return;
       }
-      if (current) {
+      if (current && !homeOpen) {
         selectPath(null);
         return;
       }
@@ -2222,7 +2313,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
       return;
     }
 
-    if (typing || !doc) return;
+    if (typing || !doc || homeOpen) return;
 
     // Ctrl+C / Ctrl+V：复制选中的一组步骤，粘贴到主选节点后面。
     if (mod && key === 'c') {
@@ -2296,6 +2387,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
 
   function touch() {
     dirty = true;
+    clearRunResults();
     documents.notifyEdit();
   }
 
@@ -2376,6 +2468,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
 
   /** 把标题写成「文件名 · KeyMouse 流程编辑器」，未保存时前面加个 `•`。 */
   function syncTitle(document: FlowDocument | null, filePath: string | null, unsaved: boolean) {
+    if (!desktop) return;
     const name = filePath ? (filePath.split(/[\\/]/).pop() ?? '') : document ? '未命名流程' : '';
     const title = name
       ? `${unsaved ? '• ' : ''}${name} · KeyMouse 流程编辑器`
@@ -2440,7 +2533,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
   /**
    * 工具栏「从屏幕取区域…」：不看用户点了哪个字段，直接问契约这一步吃不吃坐标。
    *
-   * 老外壳是同一套判断：这一步有 `region` 就写区域，否则写 `at` 这个点。两者都没有
+   * 这一步有 `region` 就写区域，否则写 `at` 这个点。两者都没有
    * （比如「等待时间」）就如实说，别默默什么都不做。
    */
   async function pickForSelected() {
@@ -2479,6 +2572,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
 </script>
 
 <svelte:window on:keydown={onKeydown} on:keyup={onKeyUp} on:pointerdown={onWindowPointerDown} />
+{#if desktop}<WindowClose {confirmDiscard} />{/if}
 
 {#if mini}
   <!-- 录制期间的一屏：只留"正在录 + 多久 + 停止"。
@@ -2493,7 +2587,7 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
     <span class="rec-dot on" aria-hidden="true" />
     <span class="mini-title">正在录制</span>
     <span class="mini-clock">已录 {miniElapsed} 秒</span>
-    <span class="mini-hint">操作要录的窗口，Esc 或按钮结束</span>
+    <span class="mini-hint">Ctrl+Alt+Q 停止</span>
     <button class="mini-stop" on:click={() => void stopRun()}>
       <span class="square" aria-hidden="true" />
       停止
@@ -2501,2326 +2595,583 @@ $: syncTitle(doc, path, dirty || hasChildDirty);
   </div>
 {:else}
 <div class="shell">
-  <FileToolbar {fileLabel} {dirty} {path}>
-      {#if view === 'settings'}
-        <!-- 设置页不是文档：撤销/保存这些跟它无关，只留一个回程。 -->
-        <button class="ghost" on:click={() => (view = 'flow')}>← 返回流程</button>
-      {:else}
-        <button class="ghost icon-only" on:click={() => (view = 'settings')} aria-label="设置" title="设置（Ctrl+,）">
-          <Icon name="settings" size={15} />
-        </button>
-        <button class="ghost icon-only" on:click={undo} disabled={!canUndo} aria-label="撤销" title="撤销（Ctrl+Z）">↶</button>
-        <button class="ghost icon-only" on:click={redo} disabled={!canRedo} aria-label="重做" title="重做（Ctrl+Shift+Z）">↷</button>
-        <span class="sep" aria-hidden="true"></span>
-        <button class="ghost" on:click={newFlow} disabled={busy}>新建</button>
-        <button class="ghost" on:click={openFlow} disabled={busy}>打开</button>
-        <button class="ghost" on:click={saveFlow} disabled={!canSave || busy}>保存</button>
-        <button class="ghost" on:click={saveAs} disabled={!doc || busy}>另存为</button>
-      {/if}
-  </FileToolbar>
-
-  {#if view !== 'settings'}
-  <nav class="toolbar">
-    <div class="palette">
-      <button
-        class="palette-add"
-        class:open={paletteOpen}
-        data-popup="palette"
-        on:click={togglePalette}
-        aria-expanded={paletteOpen}
-      >
-        <span aria-hidden="true">＋</span> 添加
-      </button>
-
-      {#if paletteOpen}
-        <div class="add-panel" role="menu" data-popup="palette">
-          {#each CATEGORY_ORDER as category}
-            <section class="add-group {category}">
-              <header>
-                <span class="swatch swatch-{category}" aria-hidden="true"></span>
-                {STEP_CATEGORY_LABELS[category]}
-              </header>
-              <div class="add-items">
-                {#each templatesInCategory(category) as item}
-                  <button class="add-item" role="menuitem" on:click={() => void addStep(item.type)}>
-                    <StepIcon name={item.type} size={14} />
-                    <span>{stepTitle(item.type)}</span>
-                    <small>{item.required.length > 0 ? item.required.length + ' 项必填' : '即插即用'}</small>
-                  </button>
-                {/each}
+  <WorkspaceRail {view} executing={busy || running}
+    onhome={() => navigate('flow', true)} onnavigate={(target) => navigate(target)} />
+  <div class="workbench">
+    <FileToolbar section={view === 'settings' ? '设置' : '流程编辑器'}
+      on:error={(event) => note(event.detail, true)}
+      fileLabel={view === 'flow' && doc && !homeOpen ? fileLabel : null}
+      path={view === 'flow' && !homeOpen ? path : null} dirty={view === 'flow' && !homeOpen && (dirty || hasChildDirty)}>
+      {#if view === 'flow'}
+        <div class="actions" role="group" aria-label="录制与运行">
+          <div class="record-group">
+            <button
+              class="ghost"
+              class:on={recordingPath !== null}
+              on:click={() => startRecord(recordingKind)}
+              disabled={busy || running || !desktop}
+              title="录制键鼠操作"
+            >
+              <span class="rec-dot" aria-hidden="true"></span>{recordingPath ? '录制中' : recordingLabels[recordingKind]}
+            </button>
+            <button
+              class="ghost rec-caret"
+              data-popup="record"
+              on:click={() => (recordMenuOpen = !recordMenuOpen)}
+              disabled={busy || running || !desktop}
+              aria-label="更多录制方式"
+              aria-expanded={recordMenuOpen}
+              title="更多录制方式"
+            >
+              <Icon name="chevron" size={12} />
+            </button>
+            {#if recordMenuOpen}
+              <div class="record-menu" role="menu" data-popup="record">
+                <button role="menuitem" on:click={() => startRecord('key')} title="保留任务动作，每步默认等待 1000 毫秒">关键录制</button>
+                <button role="menuitem" on:click={() => startRecord('full')} title="保留鼠标轨迹和每步实际等待">完全录制</button>
+                <button role="menuitem" on:click={() => startRecord('key', true)}>管理员关键录制</button>
+                <button role="menuitem" on:click={() => startRecord('full', true)}>管理员完全录制</button>
+                <p class="record-tip">提权窗口上的点击只有提权录制才录得到；那一轮要自己按 Ctrl+Alt+Q 结束。</p>
               </div>
-            </section>
-          {/each}
-          {#if quickAddHost}
-            <p class="add-tip quick-tip">
-              <span class="quick-tip-mark" aria-hidden="true">→</span>
-              在「{stepTitle(quickAddHost.type)}」{quickAdd?.position === 'before' ? '前面' : '后面'}插入一步
-            </p>
+            {/if}
+          </div>
+          <button class="outline" on:click={() => startRun(true)} disabled={busy || running || !desktop || !doc || homeOpen} title="检查流程，不发送输入（Ctrl+Enter）"><Icon name="test" size={15} />试运行</button>
+          {#if running}
+            {#if !recordingPath}
+              <button class="ghost" on:click={() => void togglePause()} disabled={busy}>
+                {paused ? '继续' : '暂停'}
+              </button>
+            {/if}
+            <button class="stop" on:click={stopRun}>
+              <svg viewBox="0 0 16 16" aria-hidden="true" class="play"><rect x="4.5" y="4.5" width="7" height="7" rx="1" /></svg>
+              停止
+            </button>
           {:else}
-            <p class="add-tip">选中块时加到块里；选中普通步骤时加在它后面。</p>
+            <button class="primary" on:click={() => startRun(false)} disabled={busy || !desktop || !doc || homeOpen}>
+              <svg viewBox="0 0 16 16" aria-hidden="true" class="play"><path d="M5 3.5 12 8l-7 4.5z" /></svg>
+              播放
+            </button>
           {/if}
+          <div class="ops-group">
+            <button
+              class="ghost icon-only"
+              aria-label="更多操作"
+              aria-expanded={opsOpen}
+              title="更多操作"
+              data-popup="ops"
+              on:click={() => (opsOpen = !opsOpen)}
+            >
+              <Icon name="more" size={18} />
+            </button>
+            {#if opsOpen}
+              <div class="ops-menu" role="menu" data-popup="ops">
+                <button role="menuitem" disabled={busy || running || !doc || !desktop || (homeOpen && !!doc)} on:click={() => { opsOpen = false; void startRun(false, true); }}>管理员播放…</button>
+                <button role="menuitem" disabled={busy || !desktop} on:click={() => { opsOpen = false; void openFlow(); }}>打开…</button>
+                <button role="menuitem" disabled={busy || !doc || !dirty || !desktop} on:click={() => { opsOpen = false; void saveFlow(); }}>保存</button>
+                <button role="menuitem" disabled={busy || !doc || !desktop} on:click={() => { opsOpen = false; void saveAs(); }}>另存为…</button>
+                <hr />
+                <button role="menuitem" disabled={busy || running || !current || !desktop || homeOpen} on:click={() => { opsOpen = false; void pickForSelected(); }}>
+                  从屏幕取区域…
+                </button>
+                <hr />
+                <button role="menuitem" disabled={!path} on:click={() => { opsOpen = false; void revealFlow(); }}>
+                  在文件夹里看这个流程
+                </button>
+                <button role="menuitem" on:click={() => { opsOpen = false; helpOpen = true; }}>
+                  键盘与版本…
+                </button>
+
+                <hr />
+                <button role="menuitem" disabled={busy || !desktop} on:click={() => { opsOpen = false; void runDoctor(); }}>
+                  体检（doctor）
+                </button>
+                <button role="menuitem" disabled={!desktop} on:click={() => { opsOpen = false; void openCrashLog(); }}>
+                  看崩溃日志
+                </button>
+                <button role="menuitem" disabled={busy || !desktop} on:click={() => { opsOpen = false; void collectDiagnostics(); }}>
+                  打包诊断信息…
+                </button>
+              </div>
+            {/if}
+          </div>
         </div>
       {/if}
-    </div>
-
-    <div class="canvas-meta">
-      {#if doc}
-        <span class="meta-count">{totalNodes} 个节点</span>
-        <button
-          class="layout-toggle"
-          class:active={freeLayout}
-          on:click={toggleFreeLayout}
-          title={freeLayout ? '拖动节点只改位置；切回结构视图可按顺序挪动' : '拖动节点改变排序；切到自由布局可自由摆放'}
-        >
-          {freeLayout ? '自由布局' : '结构视图'}
-        </button>
-        {#if freeLayout}
-          <button class="layout-reset" on:click={resetNodeLayout} title="清除手工坐标与连线接口，恢复自动布局">整理</button>
-        {/if}
-        <span class="meta-dim">{freeLayout ? '拖节点移动 · 滚轮缩放' : '拖节点排序 · 滚轮缩放'}</span>
-      {:else}
-        <span class="meta-dim">新建或打开一份流程</span>
-      {/if}
-    </div>
-
-    <div class="actions">
-      <div class="record-group">
-        <button
-          class="ghost"
-          class:on={recordingPath !== null}
-          on:click={() => startRecord(recordingKind)}
-          disabled={busy || running}
-          title={recordingKind === 'key' ? '录制关键动作，每步默认等待 1000 毫秒' : '录制鼠标轨迹和每步实际等待'}
-        >
-          <span class="rec-dot" aria-hidden="true"></span>{recordingPath ? '录制中' : recordingLabels[recordingKind]}
-        </button>
-        <button
-          class="ghost rec-caret"
-          data-popup="record"
-          on:click={() => (recordMenuOpen = !recordMenuOpen)}
-          disabled={busy || running}
-          aria-label="更多录制方式"
-          aria-expanded={recordMenuOpen}
-          title="更多录制方式"
-        >
-          ▾
-        </button>
-        {#if recordMenuOpen}
-          <div class="record-menu" role="menu" data-popup="record">
-            <button role="menuitem" on:click={() => startRecord('key')} title="保留任务动作，每步默认等待 1000 毫秒">关键录制</button>
-            <button role="menuitem" on:click={() => startRecord('full')} title="保留鼠标轨迹和每步实际等待">完全录制</button>
-            <button role="menuitem" on:click={() => startRecord('key', true)}>管理员关键录制</button>
-            <button role="menuitem" on:click={() => startRecord('full', true)}>管理员完全录制</button>
-            <p class="record-tip">提权窗口上的点击只有提权录制才录得到；那一轮要自己按 Ctrl+Alt+Q 结束。</p>
-          </div>
-        {/if}
-      </div>
-      <button class="ghost" on:click={() => startRun(true)} disabled={busy || running}>试运行</button>
-      {#if running}
-        {#if !recordingPath}
-          <button class="ghost" on:click={() => void togglePause()} disabled={busy}>
-            {paused ? '继续' : '暂停'}
+    </FileToolbar>
+    {#if view === 'flow' && doc && !homeOpen}
+      <nav class="toolbar" aria-label="流程编辑工具">
+        <div class="palette">
+          <button
+            class="palette-add"
+            class:open={paletteOpen}
+            data-popup="palette"
+            on:click={togglePalette}
+            aria-expanded={paletteOpen}
+          >
+            <Icon name="plus" size={16} />添加
           </button>
-        {/if}
-        <button class="stop" on:click={stopRun}>
-          <svg viewBox="0 0 16 16" aria-hidden="true" class="play"><rect x="4.5" y="4.5" width="7" height="7" rx="1" /></svg>
-          停止
-        </button>
-      {:else}
-        <button class="primary" on:click={() => startRun(false)} disabled={busy}>
-          <svg viewBox="0 0 16 16" aria-hidden="true" class="play"><path d="M5 3.5 12 8l-7 4.5z" /></svg>
-          播放
-        </button>
-      {/if}
-      <div class="ops-group">
-        <button
-          class="ghost icon-only"
-          aria-label="更多操作"
-          aria-expanded={opsOpen}
-          title="更多操作"
-          data-popup="ops"
-          on:click={() => (opsOpen = !opsOpen)}
-        >
-          ···
-        </button>
-        {#if opsOpen}
-          <div class="ops-menu" role="menu" data-popup="ops">
-            <button role="menuitem" disabled={busy} on:click={() => { opsOpen = false; void openFlow(); }}>打开…</button>
-            <button role="menuitem" disabled={busy || !doc || !dirty} on:click={() => { opsOpen = false; void saveFlow(); }}>保存</button>
-            <button role="menuitem" disabled={busy || !doc} on:click={() => { opsOpen = false; void saveAs(); }}>另存为…</button>
-            <hr />
-            <button role="menuitem" disabled={busy || running || !current} on:click={() => { opsOpen = false; void pickForSelected(); }}>
-              从屏幕取区域…
-            </button>
-            <hr />
-            <button role="menuitem" disabled={!path} on:click={() => { opsOpen = false; void revealFlow(); }}>
-              在文件夹里看这个流程
-            </button>
-            <button role="menuitem" on:click={() => { opsOpen = false; helpOpen = true; }}>
-              键盘与版本…
-            </button>
-            <button role="menuitem" on:click={() => { opsOpen = false; view = 'settings'; }}>
-              设置…
-            </button>
-            <hr />
-            <button role="menuitem" disabled={busy} on:click={() => { opsOpen = false; void runDoctor(); }}>
-              体检（doctor）
-            </button>
-            <button role="menuitem" on:click={() => { opsOpen = false; void openCrashLog(); }}>
-              看崩溃日志
-            </button>
-            <button role="menuitem" disabled={busy} on:click={() => { opsOpen = false; void collectDiagnostics(); }}>
-              打包诊断信息…
-            </button>
-          </div>
-        {/if}
-      </div>
-    </div>
-  </nav>
-  {/if}
 
-      {#if view === 'settings'}
-    <main class="body settings-body">
-      <Settings
-        runtime={runtime}
-        on:close={() => (view = 'flow')}
-        on:theme={() => {}}
-      />
-    </main>
-  {:else}
-    <main class="body canvas-body">
-      {#if !doc}
-        <section class="empty">
-          <p class="kicker">KeyMouse · 流程编辑器</p>
-          <h2>还没有打开流程</h2>
-          <p>一条流程就是一串动作：切到某个窗口、点一下、输入文字、等屏幕上出现某段字。写好后可以先试运行，确认真能走通再播放。</p>
-          <div class="empty-actions">
-            <button class="primary" on:click={newFlow}>新建流程</button>
-            <button class="ghost outline" on:click={openFlow}>打开流程…</button>
-            <button class="ghost" on:click={openSample}>看看示例</button>
-          </div>
-          <p class="tips">流程文件是 JSON，命令行也能跑：<code>KeyMouse run 流程.json --dry-run</code> 先看每一步的窗口在不在。</p>
-          {#if recent.length > 0}
-            <div class="recent">
-              <h3>最近</h3>
-              <ul>
-                {#each recent.slice(0, 5) as item}
-                  <li>
-                    <button class="recent-item" on:click={() => loadFrom(item)} title={item}>
-                      <span class="recent-name">{item.split(/[\\/]/).pop()}</span>
-                      <span class="recent-dir">{item}</span>
-                    </button>
-                  </li>
-                {/each}
-              </ul>
+          {#if paletteOpen}
+            <div class="add-panel" role="menu" data-popup="palette">
+              {#each CATEGORY_ORDER as category}
+                <section class="add-group {category}">
+                  <header>
+                    <span class="swatch swatch-{category}" aria-hidden="true"></span>
+                    {STEP_CATEGORY_LABELS[category]}
+                  </header>
+                  <div class="add-items">
+                    {#each templatesInCategory(category) as item}
+                      <button class="add-item" role="menuitem" on:click={() => void addStep(item.type)}>
+                        <StepIcon name={item.type} size={14} />
+                        <span>{stepTitle(item.type)}</span>
+                        <small>{item.required.length > 0 ? item.required.length + ' 项必填' : '即插即用'}</small>
+                      </button>
+                    {/each}
+                  </div>
+                </section>
+              {/each}
+              {#if quickAddHost}
+                <p class="add-tip quick-tip">
+                  <span class="quick-tip-mark" aria-hidden="true">→</span>
+                  在「{stepTitle(quickAddHost.type)}」{quickAdd?.position === 'before' ? '前面' : '后面'}插入一步
+                </p>
+              {:else}
+                <p class="add-tip">选中块时加到块里；选中普通步骤时加在它后面。</p>
+              {/if}
             </div>
           {/if}
-        </section>
-      {:else}
-        {#each [documentEpoch] as epoch (epoch)}
-        <FlowCanvas
-          {steps}
-          selected={selectedPath}
-          {selectedPaths}
-          {results}
-          {fitToken}
-          {freeLayout}
-          {openRuns}
-          positions={nodePositions}
-          ports={edgePorts}
-          onselect={selectPath}
-          ontogglerun={toggleRun}
-          onmove={handleMove}
-          onmovefree={handleFreeMove}
-          onquickadd={openQuickAdd}
-          onportchange={handlePortChange}
-          onportreset={handlePortReset}
-          onrange={selectRange}
-        >
-          <svelte:fragment slot="child" let:node>
-            <ChildFlow identity={`document-${epoch}:${pathKey(node.path)}`} parentPath={path} flow={node.step.flow ?? ''} ancestorPaths={path ? [path] : []} ondirty={(key, value) => updateChildDirty(key, value, epoch)} />
-          </svelte:fragment>
-        </FlowCanvas>
-        {/each}
+        </div>
 
-        {#if helpOpen}
-          <div class="help-card" role="dialog" aria-label="键盘与版本">
-            <header>
-              <h3>画布手势</h3>
-              <button class="linkish" on:click={() => (helpOpen = false)}>收起</button>
-            </header>
-            <dl>
-              <dt>滚轮</dt><dd>以鼠标为中心缩放</dd>
-              <dt>拖空白</dt><dd>左键框选 · 右键平移画布</dd>
-              <dt>拖节点</dt><dd>{freeLayout ? '自由移动位置；切到结构视图后拖动排序' : '拖动所选节点；可落进任意分支'}</dd>
-              <dt>长按节点</dt><dd>把节点加入选择，再拖可整组搬</dd>
-              <dt>连续操作</dt><dd>相邻 ≥3 步的移动/滚轮并成一张卡；点「展开」逐步改。</dd>
-              <dt>Ctrl/⌘+点</dt><dd>追加或取消一个节点</dd>
-              <dt>Shift+点</dt><dd>从主选扩展到目标节点</dd>
-              <dt>Ctrl+A</dt><dd>全选节点，再拖可整组搬</dd>
-              <dt>Ctrl+C / Ctrl+V</dt><dd>复制选中项 / 粘到主选后面</dd>
-              <dt>点节点</dt><dd>打开右侧详情抽屉</dd>
-              <dt>节点四边箭头</dt><dd>上/左前插一步 · 下/右后插一步</dd>
-              <dt>点连线 / 拖端点</dt><dd>选中线后拖两端的圆点改接口 · 双击线恢复自动</dd>
-              <dt>Ctrl+Shift+A</dt><dd>打开添加面板</dd>
-              <dt>↑ / ↓</dt><dd>上一个 / 下一个节点</dd>
-              <dt>Alt+↑ / Alt+↓</dt><dd>把当前节点上移 / 下移</dd>
-              <dt>Delete</dt><dd>删掉当前节点</dd>
-            </dl>
-            <h3>这一份在哪</h3>
-            <p class="help-env">
-              命令行：<code>{runtime?.cliPath ?? '还没找到'}</code><br />
-              版本：{runtime ? `${runtime.cliVersion} · ${runtime.environment === 'development' ? '开发树' : '安装版'}` : '未知'}<br />
-              文件：<code>{path ?? '还没有保存'}</code>
-            </p>
+        <div class="canvas-meta">
+          <div class="editor-views" role="group" aria-label="编辑视图" class:canvas-active={editorView === 'canvas'}>
+            <button class="view-choice" type="button" aria-pressed={editorView === 'list'} on:click={() => void switchEditorView('list')}>
+              <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1" /></svg>步骤列表
+            </button>
+            <button class="view-choice" type="button" aria-pressed={editorView === 'canvas'} on:click={() => void switchEditorView('canvas')}>
+              <Icon name="graph" size={15} />流程画布
+            </button>
           </div>
-        {/if}
+          {#if editorView === 'canvas'}
+            <span class="meta-count">{totalNodes} 个节点</span>
+            <button
+              class="layout-toggle"
+              class:active={freeLayout} aria-pressed={freeLayout}
+              on:click={toggleFreeLayout}
+              title={freeLayout ? '拖动节点只改位置；切回结构视图可按顺序挪动' : '拖动节点改变排序；切到自由布局可自由摆放'}
+            >
+              {freeLayout ? '自由布局' : '结构视图'}
+            </button>
+            {#if freeLayout}
+              <button class="layout-reset" on:click={resetNodeLayout} title="清除手工坐标与连线接口，恢复自动布局">整理</button>
+            {/if}
+          {/if}
+        </div>
 
-        {#if current}
-          <aside class="drawer" aria-label="步骤详情">
-            <header class="drawer-head">
-              <div class="drawer-heading">
-                <span class="drawer-cat {currentCategory}">
-                  {currentCategory ? STEP_CATEGORY_LABELS[currentCategory] : ''}
-                </span>
-                <h2>{stepTitle(current.type)}</h2>
-                <span class="drawer-origin">第 {currentOrigin} 步</span>
-              </div>
-              <button class="drawer-x" on:click={() => selectPath(null)} aria-label="收起详情" title="收起详情（Esc）">×</button>
-            </header>
+        <div class="edit-actions" role="group" aria-label="文件与编辑">
+          <button class="ghost icon-only" on:click={undo} disabled={!canUndo} aria-label="撤销" title="撤销（Ctrl+Z）"><Icon name="undo" /></button>
+          <button class="ghost icon-only" on:click={redo} disabled={!canRedo} aria-label="重做" title="重做（Ctrl+Shift+Z）"><Icon name="redo" /></button>
+          <span class="sep" aria-hidden="true"></span>
+          <button class="ghost" on:click={newFlow} disabled={busy} aria-label="新建" title="新建（Ctrl+N）"><Icon name="file" /><span>新建</span></button>
+          <button class="ghost" on:click={openFlow} disabled={busy || !desktop} aria-label="打开" title="打开（Ctrl+O）"><Icon name="folder" /><span>打开</span></button>
+          <button class="ghost" on:click={saveFlow} disabled={!canSave || busy || !desktop} aria-label="保存" title="保存（Ctrl+S）"><Icon name="save" /><span>保存</span></button>
+          <button class="ghost" on:click={saveAs} disabled={busy || !desktop} aria-label="另存为" title="另存为（Ctrl+Shift+S）"><Icon name="saveAs" /><span>另存为</span></button>
+        </div>
+      </nav>
+    {/if}
 
-            <div class="drawer-body">
-              {#if selectedRun}
-                <p class="drawer-multi">
-                  连续操作 <strong>{selectedRun.paths.length}</strong> 步
-                  <span class="drawer-multi-origins">（{selectedRun.fromOrigin}–{selectedRun.toOrigin}）</span>
-                  · 整段移动；「展开」可逐步改。
-                </p>
-              {:else if selectedPaths.length > 1}
-                <p class="drawer-multi">
-                  已选 <strong>{selectedPaths.length}</strong> 个节点
-                  <span class="drawer-multi-origins">（{selectedPaths.slice(0, 6).map((item) => originOfPath(steps, item)).join('、')}{selectedPaths.length > 6 ? '…' : ''}）</span>
-                  · 拖动整组移动。
-                </p>
-              {/if}
-              {#if missingOf(current).length > 0}
-                <p class="drawer-warn">{missingHint(current)}；补齐后可播放。</p>
-              {/if}
-
-              {#key selectedPath}
-                <Inspector
-                  {schema}
-                  step={current}
-                  path={selectedPath ?? []}
-                  onchange={applyField}
-                  onpick={pickField}
-                  onaddbranch={addEmptyBranchPath}
-                />
-              {/key}
-
-              {#if currentShot}
-                <h2 class="section">证据</h2>
-                <figure class="shot">
-                  {#if preview.url}
-                    <button class="shot-frame" on:click={() => openShot(currentShot, false)} title="用系统看图程序打开">
-                      <img loading="lazy" decoding="async" src={preview.url} alt="这一步当时的样子" />
-                    </button>
-                  {:else if preview.error}
-                    <p class="shot-hint">读不到这张图：{preview.error}</p>
-                  {:else}
-                    <p class="shot-hint">正在读…</p>
-                  {/if}
-                  <figcaption>
-                    <span class="shot-name">{currentShot.split(/[\\/]/).pop()}</span>
-                    <span class="shot-actions">
-                      <button class="linkish" on:click={() => openShot(currentShot, false)}>看大图</button>
-                      <button class="linkish" on:click={() => openShot(currentShot, true)}>在文件夹里看</button>
-                    </span>
-                  </figcaption>
-                </figure>
-              {/if}
-
-              <button class="disclosure" on:click={() => (jsonOpen = !jsonOpen)} aria-expanded={jsonOpen}>
-                JSON <span aria-hidden="true">{jsonOpen ? '⌃' : '⌄'}</span>
-              </button>
-              {#if jsonOpen}
-                <pre class="json">{JSON.stringify(current, null, 2)}</pre>
-              {/if}
-            </div>
-
-            <footer class="drawer-foot">
-              <button class="ghost" on:click={duplicateSelected}>复制</button>
-              <button class="ghost" on:click={() => moveSelected(-1)} disabled={!canMove(-1)}>上移</button>
-              <button class="ghost" on:click={() => moveSelected(1)} disabled={!canMove(1)}>下移</button>
-              <button class="ghost danger" on:click={deleteSelected}>删除</button>
-            </footer>
-          </aside>
-        {/if}
-      {/if}
-    </main>
-  {/if}
-
-  <footer class="foot">
-    <div class="status">
-      {#if runtime}
-        <span class="status-dot" class:warn={runtime.elevated || !runtime.cliPath}></span>
-        {#if runtime.cliPath}
-          <span class="mono">{runtime.cliVersion || '（命令行没有回版本号）'}</span>
-          <span class="dim">· {runtime.environment === 'development' ? '开发树' : '安装版'}</span>
+    {#if view === 'settings'}
+      <main class="body settings-body">
+        <Settings bind:category={settingsCategory}
+          runtime={runtime}
+          on:close={() => (view = 'flow')}
+          on:theme={() => {}}
+        />
+      </main>
+    {:else}
+      <main class="body canvas-body" class:returning-from-settings={returningFromSettings}>
+        {#if !doc || homeOpen}
+          <WorkspaceHome {recent} {desktop} busy={busy || running} currentFile={doc ? fileLabel : null}
+            onnew={newFlow} onopen={openFlow} onsample={openSample} onrecent={openRecentFile} onresume={() => navigate('flow')} />
         {:else}
-          <span class="dim">没找到命令行 KeyMouse.exe</span>
-        {/if}
-      {:else}
-        <span class="dim">外壳没连上（浏览器里预览时正常）</span>
-      {/if}
-      {#if running && progressText(progress)}
-        <span class="dim">· 跑到 {progressText(progress)}</span>
-      {/if}
-      {#if notice}
-        <span class="notice" class:bad={notice.bad}>{notice.text}</span>
-      {/if}
-    </div>
-    <button class="output-pill" on:click={() => { outputOpen = !outputOpen; outputStick = true; void followOutput(); }}>
-      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="8" rx="1.5" /><path d="M5 6.5h6M5 9h3.5" /></svg>
-      输出
-    </button>
-  </footer>
+          <div class="canvas-stage">
+            {#each [documentEpoch] as epoch (epoch)}
+              <div class="editor-surface" hidden={editorView !== 'list'}>
+                <StepList bind:this={stepList} {steps} selected={selectedPath} {selectedPaths} {results} {fitToken} {openRuns}
+                  visible={editorView === 'list'} onselect={selectPath} ontogglerun={toggleRun}
+                  onstartadd={togglePalette} onquickadd={openQuickAdd} />
+              </div>
+              {#if canvasVisited}
+                <div class="editor-surface" hidden={editorView !== 'canvas'}>
+                  <FlowCanvas bind:this={flowCanvas} {steps} selected={selectedPath} {selectedPaths} {results}
+                    {fitToken} {freeLayout} {openRuns} positions={nodePositions} ports={edgePorts}
+                    onstartadd={togglePalette} onselect={selectPath} ontogglerun={toggleRun}
+                    onmove={handleMove} onmovefree={handleFreeMove} onquickadd={openQuickAdd}
+                    onportchange={handlePortChange} onportreset={handlePortReset} onrange={selectRange}>
+                    <svelte:fragment slot="child" let:node>
+                      <ChildFlow identity={`document-${epoch}:${pathKey(node.path)}`} parentPath={path} flow={node.step.flow ?? ''} ancestorPaths={path ? [path] : []} ondirty={(key, value) => updateChildDirty(key, value, epoch)} />
+                    </svelte:fragment>
+                  </FlowCanvas>
+                </div>
+              {/if}
+            {/each}
+          </div>
 
-  {#if outputOpen}
-    <section class="output" aria-label="运行输出">
-      <header>
-        <h2>运行输出</h2>
-        <div class="output-actions">
-          <button
-            class="ghost small"
-            disabled={!lines.length || savingRunLog}
-            title="保存当前保留的输出；运行中保存点击时的快照"
-            on:click={() => void saveRunLog()}
-          >{savingRunLog ? '保存中…' : '保存日志…'}</button>
-          {#if lines.length}
+          {#if current}
+            <aside class="drawer" aria-label="步骤详情">
+              <header class="drawer-head">
+                <div class="drawer-heading">
+                  <div class="drawer-meta"><span>第 {currentOrigin} 步</span><span>{currentCategory ? STEP_CATEGORY_LABELS[currentCategory] : ''}</span></div>
+                  <h2><span class="step-symbol"><StepIcon name={current.type} size={17} /></span>{stepTitle(current.type)}</h2>
+                </div>
+                <button class="drawer-x" on:click={() => selectPath(null)} aria-label="收起详情" title="收起详情（Esc）"><Icon name="close" /></button>
+              </header>
+
+              <div class="drawer-body">
+                {#if selectedRun}
+                  <p class="drawer-multi">
+                    连续操作 <strong>{selectedRun.paths.length}</strong> 步
+                    <span class="drawer-multi-origins">（{selectedRun.fromOrigin}–{selectedRun.toOrigin}）</span>
+                    · 整段移动；「展开」可逐步改。
+                  </p>
+                {:else if selectedPaths.length > 1}
+                  <p class="drawer-multi">
+                    已选 <strong>{selectedPaths.length}</strong> 步
+                    <span class="drawer-multi-origins">（{selectedPaths.slice(0, 6).map((item) => originOfPath(steps, item)).join('、')}{selectedPaths.length > 6 ? '…' : ''}）</span>
+                    {editorView === 'canvas' ? '· 拖动整组移动。' : ''}
+                  </p>
+                {/if}
+                {#if selectedFailure}
+                  <div class="drawer-failure">
+                    <strong>{selectedFailure.dry ? '试运行失败' : '播放失败'} · 退出码 {selectedFailure.failure.code}</strong>
+                    {#if selectedFailure.failure.origin !== currentOrigin}<span>子流程步骤 {selectedFailure.failure.origin}</span>{/if}
+                    {#if selectedFailure.failure.reason}<span>{selectedFailure.failure.reason}</span>{/if}
+                  </div>
+                {/if}
+                {#if missingOf(current).length > 0}
+                  <p class="drawer-warn">{missingHint(current)}；补齐后可播放。</p>
+                {/if}
+                {#if current.type === 'call' && current.flow && editorView === 'list'}
+                  <button class="ghost drawer-canvas-link" on:click={() => void openSelectedChild()}>在画布中查看子流程 <Icon name="arrow" size={14} /></button>
+                {/if}
+
+                {#key selectedPath}
+                  <Inspector
+                    {schema}
+                    step={current}
+                    path={selectedPath ?? []}
+                    onchange={applyField}
+                    onpick={pickField}
+                    onaddbranch={addEmptyBranchPath}
+                  />
+                {/key}
+
+                {#if currentShot}
+                  <h2 class="section">证据</h2>
+                  <figure class="shot">
+                    {#if preview.url}
+                      <button class="shot-frame" on:click={() => openShot(currentShot, false)} title="用系统看图程序打开">
+                        <img loading="lazy" decoding="async" src={preview.url} alt="这一步当时的样子" />
+                      </button>
+                    {:else if preview.error}
+                      <p class="shot-hint">读不到这张图：{preview.error}</p>
+                    {:else}
+                      <p class="shot-hint">正在读…</p>
+                    {/if}
+                    <figcaption>
+                      <span class="shot-name">{currentShot.split(/[\\/]/).pop()}</span>
+                      <span class="shot-actions">
+                        <button class="linkish" on:click={() => openShot(currentShot, false)}>看大图</button>
+                        <button class="linkish" on:click={() => openShot(currentShot, true)}>在文件夹里看</button>
+                      </span>
+                    </figcaption>
+                  </figure>
+                {/if}
+
+                <button class="disclosure" on:click={() => (jsonOpen = !jsonOpen)} aria-expanded={jsonOpen}>
+                  JSON <span aria-hidden="true">{jsonOpen ? '⌃' : '⌄'}</span>
+                </button>
+                {#if jsonOpen}
+                  <pre class="json">{JSON.stringify(current, null, 2)}</pre>
+                {/if}
+              </div>
+
+              <footer class="drawer-foot">
+                <button class="ghost" on:click={duplicateSelected}>复制</button>
+                <button class="ghost" on:click={() => moveSelected(-1)} disabled={!canMove(-1)}>上移</button>
+                <button class="ghost" on:click={() => moveSelected(1)} disabled={!canMove(1)}>下移</button>
+                <button class="ghost danger" on:click={deleteSelected}>删除</button>
+              </footer>
+            </aside>
+          {/if}
+        {/if}
+      </main>
+    {/if}
+
+    {#if outputOpen}
+      <section id="run-output" class="output" aria-label="运行输出">
+        <header>
+          <h2>运行输出</h2>
+          <div class="output-actions">
+            {#if failedStep}
+              <button class="ghost small locate-failure" on:click={locateFailure}>
+                <Icon name="crosshair" size={14} />定位失败步骤
+              </button>
+            {/if}
             <button
               class="ghost small"
-              disabled={!outputHasSelection}
-              title="复制在输出里选中的文字"
-              on:click={() => void copyOutputSelection()}
-            >
-              复制选中
-            </button>
-            <button class="ghost small" on:click={() => (lines = [])}>清空</button>
+              disabled={!lines.length || savingRunLog}
+              title="保存当前保留的输出；运行中保存点击时的快照"
+              on:click={() => void saveRunLog()}
+            >{savingRunLog ? '保存中…' : '保存日志…'}</button>
+            {#if lines.length}
+              <button
+                class="ghost small"
+                disabled={!outputHasSelection}
+                title="复制在输出里选中的文字"
+                on:click={() => void copyOutputSelection()}
+              >
+                复制选中
+              </button>
+              <button class="ghost small" on:click={() => (lines = [])}>清空</button>
+            {/if}
+            <button class="ghost small" on:click={() => (outputOpen = false)}>收起</button>
+          </div>
+        </header>
+        {#if lines.length}
+          <pre
+            class="run"
+            bind:this={outputBox}
+            on:scroll={onOutputScroll}
+          >{#each lines as item}<span class:err={item.stream === 'err'}>{item.line}{'\n'}</span>{/each}</pre>
+        {:else}
+          <p class="output-empty">还没有输出。跑一次流程或录一段，这里会跟着往下滚。</p>
+        {/if}
+        {#if trouble}
+          <!-- 平时不摆环境信息：正常使用时它只是占地方。出状况才冒出来，并指路去打包。 -->
+          <div class="trouble">
+            <span>{troubleText}</span>
+            <button class="ghost small" on:click={() => void collectDiagnostics()}>打包诊断信息</button>
+          </div>
+        {/if}
+      </section>
+    {/if}
+    <footer class="foot">
+      <div class="status">
+        {#if runtime}
+          <span class="status-dot" class:warn={!runtime.cliPath}></span>
+          {#if runtime.cliPath}
+            <span class="mono">{runtime.cliVersion || '命令行已连接'}</span>
+            <span class="dim">· {runtime.environment === 'development' ? '开发树' : '安装版'}{runtime.elevated ? ' · 管理员' : ''}</span>
+          {:else}
+            <span class="dim" title={runtime.cliError ?? undefined}>未找到兼容的 KeyMouse.exe</span>
           {/if}
-          <button class="ghost small" on:click={() => (outputOpen = false)}>收起</button>
-        </div>
+        {:else}
+          <span class="status-dot offline" aria-hidden="true"></span><span class="dim">{desktop ? '桌面服务未连接' : '浏览器预览 · 桌面操作不可用'}</span>
+        {/if}
+        {#if running && progressText(progress)}
+          <span class="dim">· 跑到 {progressText(progress)}</span>
+        {/if}
+        {#if notice}
+          <span class="notice" class:bad={notice.bad} title={notice.text} role="status">{notice.text}</span>
+        {/if}
+      </div>
+      <button class="output-pill" aria-controls="run-output" aria-expanded={outputOpen} on:click={() => { outputOpen = !outputOpen; outputStick = true; void followOutput(); }}>
+        <Icon name="terminal" size={15} />
+        输出
+      </button>
+    </footer>
+
+  </div>
+  {#if helpOpen}
+    <div class="help-card" role="dialog" aria-label="键盘与版本">
+      <header>
+        <h3>编辑手势</h3>
+        <button class="linkish" on:click={() => (helpOpen = false)}>收起</button>
       </header>
-      {#if lines.length}
-        <pre
-          class="run"
-          bind:this={outputBox}
-          on:scroll={onOutputScroll}
-        >{#each lines as item}<span class:err={item.stream === 'err'}>{item.line}{'\n'}</span>{/each}</pre>
-      {:else}
-        <p class="output-empty">还没有输出。跑一次流程或录一段，这里会跟着往下滚。</p>
-      {/if}
-      {#if trouble}
-        <!-- 平时不摆环境信息：正常使用时它只是占地方。出状况才冒出来，并指路去打包。 -->
-        <div class="trouble">
-          <span>{troubleText}</span>
-          <button class="ghost small" on:click={() => void collectDiagnostics()}>打包诊断信息</button>
-        </div>
-      {/if}
-    </section>
-{/if}
+      <dl>
+        {#if editorView === 'canvas'}
+        <dt>滚轮</dt><dd>以鼠标为中心缩放</dd>
+        <dt>拖空白</dt><dd>左键框选 · 右键平移画布</dd>
+        <dt>拖节点</dt><dd>{freeLayout ? '自由移动位置；切到结构视图后拖动排序' : '拖动所选节点；可落进任意分支'}</dd>
+        <dt>长按节点</dt><dd>把节点加入选择，再拖可整组搬</dd>
+        <dt>连续操作</dt><dd>相邻 ≥3 步的移动/滚轮并成一张卡；点「展开」逐步改。</dd>
+        <dt>Ctrl/⌘+点</dt><dd>追加或取消一个节点</dd>
+        <dt>Shift+点</dt><dd>从主选扩展到目标节点</dd>
+        <dt>Ctrl+A</dt><dd>全选节点，再拖可整组搬</dd>
+        <dt>Ctrl+C / Ctrl+V</dt><dd>复制选中项 / 粘到主选后面</dd>
+        <dt>节点四边箭头</dt><dd>上/左前插一步 · 下/右后插一步</dd>
+        <dt>点连线 / 拖端点</dt><dd>选中线后拖两端的圆点改接口 · 双击线恢复自动</dd>
+        {:else}
+        <dt>点步骤</dt><dd>编辑右侧详情</dd>
+        <dt>点箭头</dt><dd>展开或收起分支、连续操作</dd>
+        <dt>Ctrl/⌘+点</dt><dd>追加或取消一个步骤</dd>
+        <dt>Shift+点</dt><dd>从主选扩展到目标步骤</dd>
+        <dt>Ctrl+A</dt><dd>全选步骤</dd>
+        <dt>Ctrl+C / Ctrl+V</dt><dd>复制选中项 / 粘到主选后面</dd>
+        {/if}
+        <dt>Ctrl+Shift+A</dt><dd>打开添加面板</dd>
+        <dt>↑ / ↓</dt><dd>上一步 / 下一步</dd>
+        <dt>Alt+↑ / Alt+↓</dt><dd>把当前步骤上移 / 下移</dd>
+        <dt>Delete</dt><dd>删除选中的步骤</dd>
+      </dl>
+      <h3>这一份在哪</h3>
+      <p class="help-env">
+        命令行：<code>{runtime?.cliPath ?? '还没找到'}</code><br />
+        版本：{runtime ? `${runtime.cliVersion} · ${runtime.environment === 'development' ? '开发树' : '安装版'}` : '未知'}<br />
+        文件：<code>{path ?? '还没有保存'}</code>
+      </p>
+    </div>
+  {/if}
+
 </div>
 {/if}
 
 <style>
-  /* 设置页：整页替换主界面时，去掉两栏网格与内边距，让页面自己排版。 */
-  .body.settings-body {
-    display: block;
-    padding: 0;
-    overflow: hidden;
-  }
-
-  .shell {
-    height: 100%;
-    display: grid;
-    grid-template-rows: auto auto 1fr auto auto;
-    position: relative;
-  }
-
-  /* ── 工具栏 ─────────────────────────────────────────── */
-  .toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--kp-gap-lg);
-    padding: 0 var(--kp-gap-xl) 12px;
-    border-bottom: 1px solid var(--kp-rule);
-  }
-
-  .palette,
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  /* 步骤按钮做成"方框标签"：1px 线 + 直角感，hover 只加深线，不铺底色。
-     底留给"选中"，线留给"可以点"。 */
-  .palette-item,
-  .ghost {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 30px;
-    padding: 0 10px;
-    border: 1px solid transparent;
-    border-radius: var(--kp-radius-control);
-    color: var(--kp-ink2);
-    font-size: 12.5px;
-  }
-
-  .palette-item {
-    border-color: var(--kp-rule);
-    background: transparent;
-  }
-
-  .palette-item:hover,
-  .ghost:hover {
-    background: var(--kp-field);
-    color: var(--kp-ink);
-  }
-
-  .palette-item:hover {
-    background: transparent;
-    border-color: var(--kp-rule-strong);
-  }
-
-  .output-pill svg,
-  .primary svg {
-    width: 16px;
-    height: 16px;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.3;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  .more {
-    color: var(--kp-ink2);
-  }
-
-  .rec-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    border: 1.5px solid currentColor;
-  }
-
-  /* 录制中：按钮变成朱砂，圆点实心并慢慢呼吸——不看文字也知道还在录 */
-  .ghost.on {
-    color: var(--kp-signal);
-    border-color: var(--kp-signal);
-    background: color-mix(in srgb, var(--kp-signal) 8%, transparent);
-  }
-
-  .ghost.on .rec-dot {
-    background: var(--kp-signal);
-    animation: rec-pulse 1.6s ease-in-out infinite;
-  }
-
-  @keyframes rec-pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.35; }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .ghost.on .rec-dot { animation: none; }
-  }
-
-  .primary {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    height: 34px;
-    padding: 0 16px 0 12px;
-    border-radius: var(--kp-radius-control);
-    background: var(--kp-signal);
-    color: #fff;
-    font-weight: 500;
-  }
-
-  .primary svg.play {
-    fill: currentColor;
-    stroke: none;
-  }
-
-  .primary:hover {
-    background: var(--kp-signal-hover);
-  }
-
-  .primary:active {
-    background: var(--kp-signal-pressed);
-  }
-
-  .icon-only {
-    font-size: 15px;
-    letter-spacing: 1px;
-  }
-
-  /* ── 两栏 ───────────────────────────────────────────── */
-  .body {
-    display: grid;
-    grid-template-columns: minmax(420px, 1fr) minmax(360px, 46%);
-    min-height: 0;
-    /* 空状态那张卡片比可视区高时（最近打开一堆文件），要让这一行自己滚，
-       否则卡片会从底栏下面穿出去。正常状态下两个面板各自滚，这里不会出现滚动条。 */
-    overflow: auto;
-    padding: var(--kp-gap-lg) var(--kp-gap-xl);
-    gap: var(--kp-gap-xl);
-  }
-
-  /* ── 空状态：当一页文档的开篇来排 ─────────────────────
-     报头式 kicker + 衬线大标题 + 导语 + 三个动作 + 发丝线，下面是"最近"目录。
-     不套卡片边框：页边全是纸，靠留白分栏，和设置页是同一套规矩。 */
-  .recent {
-    margin: 6px 0 0;
-    max-width: var(--kp-measure);
-  }
-
-  /* 「最近」是等宽 kicker，和报头、检查器段标题同一套语气 */
-  .recent h3 {
-    margin: 0 0 6px;
-    font: 500 10.5px/1 var(--kp-font-mono);
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-    color: var(--kp-ink3);
-  }
-
-  .recent ul {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .recent-item {
-    display: flex;
-    align-items: baseline;
-    gap: 12px;
-    width: 100%;
-    padding: 7px 0;
-    border: 0;
-    border-bottom: 1px solid var(--kp-rule);
-    background: transparent;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .recent li:last-child .recent-item {
-    border-bottom: 0;
-  }
-
-  .recent-item:hover .recent-name {
-    color: var(--kp-signal);
-    border-bottom-color: var(--kp-signal);
-  }
-
-  .recent-name {
-    flex: none;
-    font: 500 14px/1.5 var(--kp-font-serif);
-    color: var(--kp-ink);
-    border-bottom: 1px solid transparent;
-  }
-
-  .recent-dir {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font: 400 11.5px/1.5 var(--kp-font-mono);
-    color: var(--kp-ink3);
-  }
-
-  .empty {
-    grid-column: 1 / -1;
-    align-self: start;
-    max-width: 720px;
-    padding: 34px 0 8px;
-  }
-
-  .empty .kicker {
-    font: 600 10.5px/1 var(--kp-font-mono);
-    letter-spacing: 0.22em;
-    text-transform: uppercase;
-    color: var(--kp-ink3);
-  }
-
-  .empty h2 {
-    margin: 12px 0 10px;
-    font: 500 26px/1.35 var(--kp-font-serif);
-    letter-spacing: 0.02em;
-    color: var(--kp-ink);
-  }
-
-  .empty p {
-    margin: 0 0 20px;
-    max-width: var(--kp-measure);
-    font: var(--kp-fs-prose) / var(--kp-lh-prose) var(--kp-font-serif);
-    color: var(--kp-ink2);
-  }
-
-  .empty-actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 24px;
-  }
-
-  /* 命令行提示压在一条发丝线下，字号降一档：它是脚注，不是正文 */
-  .empty .tips {
-    margin: 0 0 22px;
-    padding-top: 14px;
-    border-top: 1px solid var(--kp-rule);
-    font: 400 12.5px/1.8 var(--kp-font);
-    color: var(--kp-ink3);
-  }
-
-  /* 行内代码不折断：`KeyMouse run 流程.json --dry-run` 从中间断行比换行还难读 */
-  .empty code {
-    font-family: var(--kp-font-mono);
-    font-size: 12px;
-    padding: 2px 5px;
-    border-radius: 3px;
-    background: var(--kp-field);
-    color: var(--kp-ink2);
-    white-space: nowrap;
-  }
-
-
-  /* 列表为空 / 没有选中项时的一句话，不是错误，所以不用朱砂色 */
-  .blank {
-    margin: 0;
-    padding: 28px 20px;
-    color: var(--kp-ink3);
-    font-size: var(--kp-fs-small);
-    line-height: 1.8;
-  }
-
-  .side-blank {
-    padding: 0;
-    max-width: 40ch;
-  }
-
-  .filter {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 12px 12px;
-  }
-
-  /* 计数与「清空」在窄栏里会各自断行，一条都不许折。 */
-  .filter-meta {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    flex: none;
-    white-space: nowrap;
-    font-size: 12px;
-    color: var(--kp-ink3);
-  }
-
-  .filter-meta button {
-    white-space: nowrap;
-  }
-
-  /* 清空是文字按钮，别套 .tiny（那是 22px 的图标格，文字会溢出来压住计数）。 */
-  .filter-clear {
-    flex: none;
-    height: 24px;
-    padding: 0 8px;
-    white-space: nowrap;
-    font-size: 12px;
-  }
-
-  .filter-count {
-    flex: none;
-    font-family: var(--kp-mono);
-    font-size: 11px;
-    color: var(--kp-ink3);
-  }
-
-  /* 分组头（父操作条）：比步骤行低一层——它是抽屉的把手，不是一步动作。
-     左边一根短横、名字用斜体，和真步骤一眼就能分开。 */
-  .section-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 30px;
-    margin: 6px 0 2px;
-    padding: 0 10px 0 4px;
-    border-left: 2px solid var(--kp-rule);
-    color: var(--kp-ink2);
-    cursor: grab;
-    user-select: none;
-  }
-
-  .section-head:first-child {
-    margin-top: 0;
-  }
-
-  .section-head.dragging {
-    opacity: 0.6;
-    cursor: grabbing;
-  }
-
-  /* 没有标题的那条：只画一根线，高度也收窄，免得抢走"这里有个分组"的注意力。 */
-  .section-head.bare {
-    height: 14px;
-    border-left-color: transparent;
-  }
-
-  .section-rule {
-    flex: 1;
-    height: 1px;
-    background: var(--kp-rule);
-  }
-
-  .section-head.drop-target {
-    border-left-color: var(--kp-signal);
-    background: var(--kp-field);
-  }
-
-  .section-head .grip {
-    font-size: 12px;
-    color: var(--kp-ink3);
-    letter-spacing: -1px;
-  }
-
-  .section-title {
-    border: none;
-    background: none;
-    padding: 0;
-    font: inherit;
-    font-size: 12px;
-    letter-spacing: 0.04em;
-    color: var(--kp-ink2);
-    cursor: text;
-  }
-
-  .section-title:hover {
-    color: var(--kp-ink);
-  }
-
-  .section-input {
-    flex: 1;
-    height: 22px;
-    padding: 0 6px;
-    border: 1px solid var(--kp-signal);
-    border-radius: var(--kp-radius-control);
-    background: var(--kp-card);
-    color: var(--kp-ink);
-    font: inherit;
-    font-size: 12px;
-  }
-
-  .section-meta {
-    margin-left: auto;
-    font-family: var(--kp-mono);
-    font-size: 11px;
-    color: var(--kp-ink3);
-  }
-
-  .section-x {
-    opacity: 0;
-    transition: opacity 120ms ease;
-  }
-
-  .section-head:hover .section-x {
-    opacity: 1;
-  }
-
-  .menu-sep {
-    height: 1px;
-    margin: 4px 6px;
-    background: var(--kp-rule);
-  }
-
-  .long-press {
-    width: 64px;
-    height: 22px;
-    margin: 0 2px;
-    padding: 0 6px;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-control);
-    background: var(--kp-field);
-    color: var(--kp-ink);
-    font-family: var(--kp-mono);
-    font-size: 12px;
-  }
-  .list {
-    position: relative;
-    overflow: auto;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-panel);
-    background: var(--kp-card);
-  }
-
-  /* 穿起所有步骤的那根线画在**每一行的包裹层**上，而不是 `.list::before`：
-     绝对定位的伪元素只按容器自己的高度算，列表一滚动它就只剩一屏高，下半截的线凭空断掉。
-     每行画一段，滚到哪儿跟到哪儿。 */
-  .row-wrap::after {
-    content: '';
-    position: absolute;
-    left: 21px;
-    top: 0;
-    bottom: 0;
-    width: 1px;
-    background: var(--kp-rule);
-    pointer-events: none;
-  }
-
-  /* 第一行只画下半段、最后一行只画上半段：线从第一个点连到最后一个点，两头都不出头。 */
-  .row-wrap:first-child::after {
-    top: 50%;
-  }
-
-  .row-wrap:last-child::after {
-    bottom: 50%;
-  }
-
-  .row {
-    position: relative;
-    width: 100%;
-    display: grid;
-    grid-template-columns: 34px 24px 1fr auto;
-    align-items: center;
-    gap: 10px;
-    padding: 11px 16px 11px 40px;
-    border-bottom: 1px solid var(--kp-rule);
-    text-align: left;
-  }
-
-  .row:last-child {
-    border-bottom: 0;
-  }
-
-  /* 行本身是按钮（整行可点选中），行尾的上移/下移/删除是另一组按钮：
-     按 HTML 规则按钮不能套按钮，所以外面再包一层，悬停/选中时才浮出来。 */
-  /* 拖拽排序：拖起来的那行淡下去，鼠标压住的那行左边亮一道线。 */
-  .row-wrap.dragging {
-    opacity: 0.45;
-  }
-
-  .row-wrap.drop-target::before {
-    content: '';
-    position: absolute;
-    left: 8px;
-    right: 8px;
-    top: -1px;
-    height: 2px;
-    background: var(--kp-signal);
-    border-radius: 2px;
-  }
-  .row-wrap {
-    position: relative;
-  }
-
-  .row-actions {
-    display: none;
-    position: absolute;
-    right: 10px;
-    top: 50%;
-    transform: translateY(-50%);
-    gap: 2px;
-    padding: 2px;
-    border-radius: 6px;
-    background: var(--kp-card);
-  }
-
-  .row-wrap:hover .row-actions,
-  .row-wrap:focus-within .row-actions {
-    display: flex;
-  }
-
-  /* 分组行总是露着展开箭头：老外壳也是这么做的——收起时看不到箭头就不知道里面有东西。 */
-  /* 分组行的操作区常驻，得给行右侧留出位置，否则「1 步」被盖住。 */
-  .row-wrap.grouped .row {
-    padding-right: 132px;
-  }
-
-  .row-wrap.grouped .row-actions {
-    display: flex;
-  }
-
-  .tiny.caret {
-    width: 18px;
-    color: var(--kp-ink3);
-  }
-
-  .tiny.caret:hover {
-    color: var(--kp-ink);
-    background: transparent;
-  }
-
-  .tiny {
-    width: 22px;
-    height: 22px;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--kp-ink3);
-    font: inherit;
-    font-size: 13px;
-    line-height: 1;
-    cursor: pointer;
-  }
-
-  .tiny:hover:not(:disabled) {
-    border-color: var(--kp-rule);
-    color: var(--kp-ink);
-  }
-
-  .tiny:disabled {
-    opacity: 0.3;
-    cursor: default;
-  }
-
-  /* 待补：这一步还缺必填项。比一个红色错误标温和，比什么都不说清楚。 */
-  .tags {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    white-space: nowrap;
-  }
-
-  .todo {
-    font-size: var(--kp-fs-small);
-    color: var(--kp-signal);
-    border: 1px solid rgb(194 65 12 / 0.25);
-    border-radius: 999px;
-    padding: 1px 7px;
-  }
-
-
-  .sep {
-    width: 1px;
-    height: 16px;
-    margin: 0 6px;
-    background: var(--kp-rule);
-  }
-
-  /* 「+ 更多」：一张小卡片，按用途分组。刻意不做成系统菜单——它只是四个常用按钮的补充。 */
-  .palette {
-    position: relative;
-  }
-
-  .palette-item.open {
-    background: var(--kp-field);
-    color: var(--kp-ink);
-  }
-
-  .more-menu {
-    position: absolute;
-    right: 0;
-    top: 38px;
-    z-index: 20;
-    width: 260px;
-    padding: 8px;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-panel);
-    background: var(--kp-card);
-    box-shadow: 0 10px 30px rgb(23 20 15 / 0.08);
-  }
-
-  .more-group {
-    margin: 6px 0 2px;
-    padding: 0 8px;
-    font-size: var(--kp-fs-small);
-    color: var(--kp-ink3);
-  }
-
-  .more-item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    height: 28px;
-    padding: 0 8px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--kp-ink);
-    font: inherit;
-    font-size: var(--kp-fs-body);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .more-item:hover {
-    background: var(--kp-field);
-  }
-
-  /* 右键菜单：跟着鼠标点出现，所以用 fixed 定位，坐标即 clientX/clientY。 */
-  /* 「键盘与版本」卡片：居中偏上，读完自己收起。用和右键菜单同一套卡片语言。 */
-  .help-card {
-    position: fixed;
-    left: 50%;
-    top: 96px;
-    transform: translateX(-50%);
-    z-index: 50;
-    width: min(520px, calc(100vw - 48px));
-    padding: 16px 18px 14px;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-panel);
-    background: var(--kp-card);
-    box-shadow: 0 12px 32px rgba(23, 20, 15, 0.16);
-  }
-
-  .help-card header {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    margin-bottom: 8px;
-  }
-
-  .help-card h3 {
-    margin: 12px 0 6px;
-    font-size: var(--kp-fs-small);
-    font-weight: 600;
-    color: var(--kp-ink2);
-  }
-
-  .help-card header h3 {
-    margin: 0;
-  }
-
-  .help-card dl {
-    display: grid;
-    grid-template-columns: max-content 1fr;
-    gap: 4px 16px;
-    margin: 0;
-    font-size: var(--kp-fs-small);
-  }
-
-  .help-card dt {
-    font-family: var(--kp-mono);
-    color: var(--kp-ink);
-    white-space: nowrap;
-  }
-
-  .help-card dd {
-    margin: 0;
-    color: var(--kp-ink2);
-  }
-
-  .help-env {
-    margin: 0;
-    font-size: var(--kp-fs-small);
-    line-height: 1.7;
-    color: var(--kp-ink2);
-  }
-
-  .help-env code {
-    font-family: var(--kp-mono);
-    font-size: 11px;
-    word-break: break-all;
-  }
-
-  .row-menu {
-    position: fixed;
-    z-index: 40;
-    display: flex;
-    flex-direction: column;
-    min-width: 132px;
-    padding: 4px;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-panel);
-    background: var(--kp-card);
-    box-shadow: 0 8px 24px rgba(23, 20, 15, 0.14);
-  }
-
-  .row-menu button {
-    padding: 7px 10px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--kp-ink);
-    font: inherit;
-    font-size: 13px;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .row-menu button:hover:not(:disabled) {
-    background: var(--kp-selected);
-  }
-
-  .row-menu button:disabled {
-    color: var(--kp-ink3);
-    cursor: default;
-  }
-
-  .row-menu button + button {
-    margin-top: 1px;
-  }
-  .more-tip {
-    margin: 8px 0 2px;
-    padding: 6px 8px 0;
-    border-top: 1px solid var(--kp-rule);
-    font-size: var(--kp-fs-small);
-    color: var(--kp-ink3);
-  }
-
-  .row:hover {
-    background: var(--kp-field);
-  }
-
-  .row.selected {
-    background: var(--kp-selected);
-  }
-
-  .row .rail {
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 2px;
-    background: transparent;
-  }
-
-  .row.selected .rail {
-    background: var(--kp-signal);
-  }
-
-  /* 步骤前的点：空心是"待跑"，实心朱砂是"当前这一步"。绝对定位是为了压在线上，
-     底色把身后那根线遮住，看起来才像串起来的一列。 */
-  .step-dot {
-    position: absolute;
-    left: 17px;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    border: 1px solid var(--kp-ink3);
-    background: var(--kp-card);
-  }
-
-  .row:hover .step-dot {
-    background: var(--kp-field);
-  }
-
-  .row.selected .step-dot {
-    border-color: var(--kp-signal);
-    background: var(--kp-signal);
-    box-shadow: 0 0 0 2px var(--kp-card);
-  }
-
-  /* 编号是"页码"：等宽、等宽数字、对齐到右 */
-  .number {
-    font: 400 11.5px/1 var(--kp-font-mono);
-    font-variant-numeric: tabular-nums;
-    color: var(--kp-ink3);
-    text-align: right;
-  }
-
-  .row.selected .number {
-    color: var(--kp-ink2);
-  }
-
-  .chip {
-    display: grid;
-    place-items: center;
-    width: 24px;
-    height: 24px;
-    border-radius: 6px;
-    background: var(--kp-field);
-    color: var(--kp-ink2);
-  }
-
-  .row.selected .chip {
-    background: var(--kp-signal);
-    color: #fff;
-  }
-
-  .text {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  /* 步骤名用衬线：一列步骤读起来像目录，不是一排按钮 */
-  .title {
-    font: 500 15px/1.35 var(--kp-font-serif);
-    letter-spacing: 0.02em;
-    color: var(--kp-ink);
-  }
-
-  .summary {
-    font-size: var(--kp-fs-small);
-    color: var(--kp-ink2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* 行上的结果：成功用弱色（它只是"跑过了"的痕迹），失败才用警示色。 */
-  /* 试运行的行上结果：多一个"检查"标签，免得和真跑混为一谈。 */
-  .dry-tag {
-    margin-right: 2px;
-    padding: 0 4px;
-    border: 1px solid var(--kp-rule);
-    border-radius: 3px;
-    color: var(--kp-ink3);
-    font-size: 11px;
-  }
-  .result {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 4px;
-    max-width: 220px;
-    font-size: 11px;
-    color: var(--kp-ink3);
-    white-space: nowrap;
-  }
-
-  .result.bad {
-    color: var(--kp-critical);
-  }
-
-  .result-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .count {
-    font-size: var(--kp-fs-small);
-    color: var(--kp-ink3);
-  }
-
-  .row.child {
-    /* 子步骤不再整体右移：点还得落在那根线上，缩进靠序号自己表达。 */
-    border-bottom: 0;
-    padding-top: 6px;
-    padding-bottom: 6px;
-  }
-
-  /* 两条分支的标题：等宽小字 + 一道通到右边的发丝线，像书页里的分节符。 */
-  .branch-label {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    padding: 10px 16px 2px 46px;
-    font: 500 10px/1 var(--kp-font-mono);
-    letter-spacing: 0.12em;
-    color: var(--kp-ink3);
-  }
-
-  .branch-label::after {
-    content: '';
-    flex: 1;
-    height: 1px;
-    background: var(--kp-rule);
-  }
-
-  .branch-label.elseBranch {
-    color: var(--kp-ink2);
-  }
-
-  /* 空分支：给一句"这里什么都没有"，以及唯一的下一步动作。 */
-  .branch-empty {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    padding: 7px 16px 10px 46px;
-    font-size: var(--kp-fs-small);
-    color: var(--kp-ink3);
-  }
-
-  .branch-add {
-    padding: 0 0 1px;
-    border: 0;
-    border-bottom: 1px solid transparent;
-    background: transparent;
-    color: var(--kp-ink2);
-    font: inherit;
-    font-size: var(--kp-fs-small);
-    cursor: pointer;
-  }
-
-  .branch-add:hover {
-    color: var(--kp-signal);
-    border-bottom-color: var(--kp-signal);
-  }
-
-  .row.child .number {
-    font-size: 10.5px;
-  }
-
-  .row.child .title,
-  .row.child .summary {
-    font-size: var(--kp-fs-small);
-    color: var(--kp-ink2);
-  }
-
-  /* 子步骤被选中时用和顶层行同一套提示（左侧朱砂条 + 底色），只是底色淡一档：
-     它表示"检查器现在编辑的是这一行里的这一小步"。 */
-  .row.child.selected {
-    background: var(--kp-selected);
-  }
-
-  .row.child.selected .title {
-    color: var(--kp-ink);
-  }
-
-  /* ── 自动折叠的连续移动 ─────────────────────────────────
-     题头就是一步的样子：同样的编号、图标片、标题、摘要、右侧记号。
-     区别只在"右边多一个 ▸/▾"，以及它自己不占流程里的任何一步。
-
-     题头要**有边界**：上下各一道线、底色比卡片暗一档。否则它跟上面那串点击行糊成一片，
-     看不出"从这里开始是另一组"。上边那道用 inset 阴影画，避免和上一行的 border-bottom 叠成 2px。 */
-  .move-run .move-head {
-    background: var(--kp-paper);
-    box-shadow: inset 0 1px 0 var(--kp-rule);
-  }
-
-  /* 列表里第一组不画上边线：上面就是列表的框，再画一道就成了双线。 */
-  .row-wrap:first-child .move-head {
-    box-shadow: none;
-  }
-
-  /* 起点 → 终点用等宽字体：两个坐标要对得齐，眼睛才能一眼扫到跨度。 */
-  .move-ends {
-    font-family: var(--kp-mono);
-    font-size: var(--kp-fs-small);
-    letter-spacing: 0.01em;
-  }
-
-  .caret-hint {
-    margin-left: 8px;
-    font-size: 10px;
-    color: var(--kp-ink3);
-    flex: none;
-  }
-
-  /* 只读卡片：起点/终点/次数三行，坐标用等宽字体，和列表里的摘要对得上。 */
-  .fold-facts {
-    display: grid;
-    grid-template-columns: max-content 1fr;
-    gap: 6px 14px;
-    margin: 10px 0 4px;
-    font-size: var(--kp-fs-small);
-  }
-
-  .fold-note {
-    margin: 12px 0 10px;
-    color: var(--kp-ink2);
-    font-size: var(--kp-fs-small);
-    line-height: 1.7;
-  }
-
-  .fold-toggle {
-    align-self: flex-start;
-  }
-
-  /* 展开后的每一小步：比普通子步骤更淡一档的左侧竖线，表明它们属于上一条题头。 */
-  .move-child {
-    border-left: 2px solid var(--kp-rule);
-    margin-left: 18px;
-    /* 缩进靠 margin 做，padding 必须留够：`.row` 的 40px 是给左边那颗圆点让位的，
-       改成 6px 的话「1.1」会被圆点压住，只剩个「.1」。 */
-    width: calc(100% - 18px);
-    padding-left: 46px;
-  }
-
-  .move-child .number {
-    color: var(--kp-ink3);
-  }
-
-  /* ── 右栏 ───────────────────────────────────────────── */
-  .side {
-    /* 网格子项默认 min-height:auto 会撑到内容那么高，overflow:auto 就永远不触发；
-       显式给 0 才真的在这里滚。 */
-    min-height: 0;
-    overflow: auto;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-panel);
-    background: var(--kp-card);
-    padding: 18px 20px 24px;
-  }
-
-
-  h2 {
-    margin: 0;
-    font-size: 18px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-  }
-
-  h2.section {
-    margin-top: 22px;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--kp-rule);
-  }
-
-
-
-
-
-
-
-
-
-
-
-  .disclosure {
-    display: flex;
-    width: 100%;
-    align-items: center;
-    justify-content: space-between;
-    margin-top: 22px;
-    padding: 10px 0;
-    border-top: 1px solid var(--kp-rule);
-    color: var(--kp-ink2);
-    font-size: var(--kp-fs-small);
-    letter-spacing: 0.04em;
-  }
-
-  /* 证据图：录制时留下的那一张。图本身就是内容，所以只给一条细边，
-     不套卡片阴影——它不该比步骤列表更抢眼。 */
-  .shot {
-    margin: 12px 0 4px;
-  }
-
-  /* 框跟着图走，不铺满整列：铺满的话右边会留一条空白米色，看着像图没加载完 */
-  .shot-frame {
-    display: inline-block;
-    padding: 0;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-control);
-    background: var(--kp-field);
-    cursor: zoom-in;
-    overflow: hidden;
-  }
-
-  .shot-frame img {
-    display: block;
-    max-width: 100%;
-    /* 140px 是"一眼认得出来是哪个窗口"的最小值；再大就把检查器的其它字段挤到滚动外面。
-       看细节点这张图。 */
-    max-height: 140px;
-  }
-
-  .shot figcaption {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-    margin-top: 6px;
-    color: var(--kp-ink3);
-    font-size: var(--kp-fs-small);
-  }
-
-  .shot-name {
-    font-family: var(--kp-font-mono);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .shot-actions {
-    display: flex;
-    gap: 12px;
-    flex: none;
-  }
-
-  /* 有证据的行：一个安静的记号，不抢标题的位置 */
-  .shot-mark {
-    flex: none;
-    color: var(--kp-ink3);
-    font-size: 12px;
-    line-height: 1;
-  }
-
-  .row.selected .shot-mark {
-    color: var(--kp-signal);
-  }
-
-  /* 文字按钮：像链接一样安静，但有按钮的点击区与焦点环 */
-  .linkish {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--kp-ink2);
-    font: inherit;
-    text-decoration: underline;
-    text-decoration-color: var(--kp-rule);
-    text-underline-offset: 2px;
-    cursor: pointer;
-  }
-
-  .linkish:hover {
-    color: var(--kp-signal);
-    text-decoration-color: currentColor;
-  }
-
-  .shot-hint {
-    margin: 0;
-    padding: 14px;
-    border: 1px dashed var(--kp-rule);
-    border-radius: var(--kp-radius-control);
-    color: var(--kp-ink3);
-    font-size: var(--kp-fs-small);
-  }
-
-  /* 这一步的原始 JSON：只读，给人核对用；不参与编辑 */
-  .json {
-    margin: 0 0 4px;
-    padding: 12px 14px;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-control);
-    background: var(--kp-field);
-    color: var(--kp-ink2);
-    font-family: var(--kp-font-mono);
-    font-size: 12px;
-    line-height: 1.65;
-    overflow: auto;
-    max-height: 260px;
-    user-select: text;
-  }
-
-  /* 底部那一行"刚才发生了什么"：正常是灰的，出问题是朱砂的 */
-  .notice {
-    margin-left: 6px;
-    color: var(--kp-ink3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .notice.bad {
-    color: var(--kp-critical);
-  }
-
-  /* ── 底部 ───────────────────────────────────────────── */
-  .foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--kp-gap-lg);
-    padding: 0 var(--kp-gap-xl) 14px;
-  }
-
-  .status {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: var(--kp-fs-small);
-    color: var(--kp-ink2);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* 录制期间的细带。窗口被外壳缩成 420×52，这里只排一行。 */
-  .mini {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    height: 100%;
-    padding: 0 8px 0 4px;
-    background: var(--kp-paper);
-    border: 1px solid var(--kp-rule);
-    border-radius: 8px;
-    box-sizing: border-box;
-    user-select: none;
-  }
-
-  /* 抓手：整条都能拖（外壳按 HTCAPTION 处理不了 webview，所以左端给一块明确区域） */
-  .mini-drag {
-    flex: none;
-    width: 14px;
-    align-self: stretch;
-    border-radius: 4px 0 0 4px;
-    background-image: radial-gradient(var(--kp-ink3) 1px, transparent 1px);
-    background-size: 4px 4px;
-    background-position: 3px 50%;
-    background-repeat: repeat-y;
-    cursor: grab;
-  }
-
-  .mini-title {
-    flex: none;
-    white-space: nowrap;
-    font-weight: 600;
-    font-size: 13px;
-    color: var(--kp-ink);
-  }
-
-  .mini-clock {
-    flex: none;
-    white-space: nowrap;
-    font-family: var(--kp-mono);
-    font-size: 12px;
-    color: var(--kp-ink2);
-  }
-
-  .mini-hint {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 12px;
-    color: var(--kp-ink3);
-  }
-
-  .mini-stop {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 12px;
-    border: 1px solid var(--kp-signal);
-    border-radius: 999px;
-    background: var(--kp-signal);
-    color: var(--kp-paper);
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .mini-stop:hover {
-    background: #a8380a;
-    border-color: #a8380a;
-  }
-
-  .mini-stop .square {
-    width: 9px;
-    height: 9px;
-    border-radius: 2px;
-    background: var(--kp-paper);
-  }
-
-  .ops-group {
-    position: relative;
-    display: flex;
-    align-items: center;
-  }
-
-  .ops-menu {
-    position: absolute;
-    right: 0;
-    top: 38px;
-    z-index: 30;
-    display: flex;
-    flex-direction: column;
-    min-width: 190px;
-    padding: 5px;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-panel);
-    background: var(--kp-card);
-    box-shadow: 0 10px 26px rgba(23, 20, 15, 0.16);
-  }
-
-  .ops-menu button {
-    padding: 7px 10px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--kp-ink);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .ops-menu button:hover {
-    background: var(--kp-selected);
-  }
-
-  .ops-menu button:disabled {
-    color: var(--kp-ink3);
-    cursor: default;
-  }
-
-  .ops-menu hr {
-    margin: 4px 6px;
-    border: 0;
-    border-top: 1px solid var(--kp-rule);
-  }
-  .record-group {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 0;
-  }
-
-  .record-group .ghost:first-child {
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
-  }
-
-  .record-group .rec-caret {
-    padding: 0 7px;
-    border-left: 0;
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
-    font-size: 10px;
-    color: var(--kp-ink3);
-  }
-
-  .record-menu {
-    position: absolute;
-    right: 0;
-    top: 38px;
-    z-index: 30;
-    display: flex;
-    flex-direction: column;
-    min-width: 248px;
-    padding: 5px;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-panel);
-    background: var(--kp-card);
-    box-shadow: 0 10px 26px rgba(23, 20, 15, 0.16);
-  }
-
-  .record-menu button {
-    padding: 7px 10px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--kp-ink);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .record-menu button:hover {
-    background: var(--kp-selected);
-  }
-
-  .record-tip {
-    margin: 6px 8px 3px;
-    max-width: 230px;
-    color: var(--kp-ink3);
-    font-size: 11px;
-    line-height: 1.5;
-  }
-  .status-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--kp-signal);
-  }
-
-  .status-dot.warn {
-    background: var(--kp-critical);
-  }
-
-  .mono {
-    font-family: var(--kp-font-mono);
-  }
-
-  .dim {
-    color: var(--kp-ink3);
-  }
-
-  .output-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    height: 34px;
-    padding: 0 16px;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-control);
-    background: var(--kp-card);
-    color: var(--kp-ink2);
-  }
-
-  .output-pill:hover {
-    border-color: var(--kp-ink3);
-    color: var(--kp-ink);
-  }
-
-  /* 运行输出是页面的一部分，不是浮层：它出现时把上面两栏压缩，而不是盖住列表。
-     浮层在窄窗口里会把内容挡掉一半，而这一块恰恰是出问题时最需要看的地方。 */
-  .output {
-    grid-row: 5;
-    margin: 0 var(--kp-gap-xl) 12px;
-    border: 1px solid var(--kp-rule);
-    border-radius: var(--kp-radius-panel);
-    background: var(--kp-card);
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    padding: 14px 16px 16px;
-    max-height: 36vh;
-    overflow: hidden;
-  }
-
-  .output header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding-bottom: 8px;
-  }
-
-  .output h2 {
-    font-size: var(--kp-fs-body);
-    color: var(--kp-ink2);
-    font-weight: 500;
-  }
-
-  .ghost.small {
-    height: 26px;
-    font-size: var(--kp-fs-small);
-  }
-
-  .output-actions {
-    display: flex;
-    gap: 4px;
-  }
-
-  /* 命令行那一行行原样收着：它是证据，不重排、不截断。 */
-  /* 只有这块滚动：面板本身不滚，否则"最底下的输出"与"错误条"会互相挤出去。 */
-  .output pre.run {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow: auto;
-    margin-bottom: 8px;
-  }
-
-  .output pre.run .err {
-    color: var(--kp-critical);
-  }
-
-  /* 环境信息平时不占地方：一切正常时它只是"关于这次运行的前提"，没人看。 */
-  /* 出状况才由 .trouble 那条把注意力引到"打包诊断信息"上，细节在设置页里。 */
-  .output-empty {
-    margin: 2px 0 6px;
-    font-size: 12.5px;
-    color: var(--kp-ink3);
-  }
-
-  /* 一条窄带：左侧 2px 朱砂表示"这不是正常状态"，右侧给一个直接能点的出口。 */
-  .trouble {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 10px;
-    padding: 8px 0 8px 10px;
-    border-top: 1px solid var(--kp-rule);
-    border-left: 2px solid var(--kp-accent);
-    font-size: 12.5px;
-    color: var(--kp-ink2);
-  }
-
-  .trouble span {
-    flex: 1;
-    min-width: 0;
-  }
-
-  /* 出口要和这条警示是一家人：朱砂描边，而不是默认的灰线（灰线在米纸上几乎看不见）。 */
-  .trouble button {
-    border-color: var(--kp-accent);
-    color: var(--kp-accent);
-  }
-
-  /* 停止是"跑着的时候才有"的动作：朱砂实心会让人以为它在吸引你去点，用细边就够。 */
-  .stop {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex: none;
-    white-space: nowrap;
-    height: 32px;
-    padding: 0 14px;
-    border-radius: var(--kp-radius-control);
-    border: 1px solid rgb(179 38 30 / 0.45);
-    color: var(--kp-critical);
-    background: var(--kp-card);
-  }
-
-  .stop:hover {
-    background: rgb(179 38 30 / 0.06);
-  }
-
-  .stop .play {
-    fill: currentColor;
-  }
-
-  .output pre {
-    margin: 0;
-    padding: 12px;
-    border-radius: var(--kp-radius-control);
-    background: var(--kp-field);
-    font-family: var(--kp-font-mono);
-    font-size: var(--kp-fs-small);
-    line-height: 1.7;
-    white-space: pre-wrap;
-    user-select: text;
-  }
-
-  /* ── 画布工作区 ───────────────────────────────────────── */
-  .body.canvas-body {
-    display: block;
-    position: relative;
-    min-height: 0;
-    overflow: hidden;
-    padding: 0;
-  }
-
-  .canvas-body .empty {
-    height: 100%;
-    overflow: auto;
-    padding: 48px var(--kp-gap-2xl);
-  }
-
-  .canvas-meta {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex: 1;
-    min-width: 0;
-    padding-left: 4px;
-  }
-
-  .meta-count {
-    font: 500 11px/1 var(--kp-font-mono);
-    color: var(--kp-ink2);
-    white-space: nowrap;
-  }
-
-  .meta-dim {
-    font-size: var(--kp-fs-small);
-    color: var(--kp-ink3);
-    white-space: nowrap;
-  }
-
-  .layout-toggle,
-  .layout-reset {
-    height: 22px;
-    padding: 0 8px;
-    border: 1px solid var(--kp-rule-strong);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--kp-ink3);
-    font: 500 9.5px/1 var(--kp-font-mono);
-    letter-spacing: 0.04em;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .layout-toggle:hover,
-  .layout-reset:hover {
-    border-color: var(--kp-ink2);
-    color: var(--kp-ink);
-  }
-
-  .layout-toggle.active {
-    border-color: var(--kp-signal);
-    background: color-mix(in srgb, var(--kp-signal) 7%, transparent);
-    color: var(--kp-signal);
-  }
-
-  .layout-reset {
-    border-color: transparent;
-    padding: 0 4px;
-  }
-
-  /* 添加面板：三组并排，像三张摊开的索引卡。 */
-  .palette {
-    position: relative;
-    display: flex;
-    align-items: center;
-  }
-
-  .palette-add {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    height: 32px;
-    padding: 0 13px;
-    border: 1px solid var(--kp-ink2);
-    border-radius: var(--kp-radius-control);
-    background: var(--kp-card);
-    color: var(--kp-ink);
-    font: 500 12.5px/1 var(--kp-font);
-    cursor: pointer;
-  }
-
-  .palette-add:hover,
-  .palette-add.open {
-    border-color: var(--kp-signal);
-    color: var(--kp-signal);
-  }
-
-  .add-panel {
-    position: absolute;
-    left: 0;
-    top: 39px;
-    z-index: 40;
-    display: grid;
-    grid-template-columns: repeat(3, minmax(170px, 1fr));
-    gap: 0;
-    width: min(680px, calc(100vw - 220px));
-    border: 1px solid var(--kp-rule-strong);
-    border-radius: var(--kp-radius-panel);
-    background: var(--kp-card);
-  }
-
-  .add-group {
-    min-width: 0;
-    padding: 14px 12px 12px;
-    border-right: 1px solid var(--kp-rule);
-  }
-
-  .add-group:last-of-type {
-    border-right: 0;
-  }
-
-  .add-group header {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    margin: 0 3px 8px;
-    font: 500 10px/1 var(--kp-font-mono);
-    letter-spacing: 0.15em;
-    color: var(--kp-ink2);
-  }
-
-  .swatch {
-    display: inline-block;
-    width: 12px;
-    height: 12px;
-    background: var(--kp-signal);
-  }
-
-  .swatch-flow {
-    clip-path: polygon(20% 0, 80% 0, 100% 50%, 80% 100%, 20% 100%, 0 50%);
-  }
-
-  .swatch-loop {
-    border-radius: 999px;
-    background: var(--kp-ink2);
-  }
-
-  .swatch-action {
-    border-radius: 3px;
-    background: var(--kp-rule-strong);
-  }
-
-  .add-items {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-
-  .add-item {
-    display: grid;
-    grid-template-columns: 18px minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 7px;
-    width: 100%;
-    padding: 6px 5px;
-    border-radius: 3px;
-    color: var(--kp-ink2);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .add-item:hover {
-    background: var(--kp-field);
-    color: var(--kp-ink);
-  }
-
-  .add-item :global(svg) {
-    color: var(--kp-ink3);
-  }
-
-  .add-item span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 12px;
-  }
-
-  .add-item small {
-    font: 400 9px/1 var(--kp-font-mono);
-    color: var(--kp-ink3);
-    white-space: nowrap;
-  }
-
-  .add-tip {
-    grid-column: 1 / -1;
-    margin: 0;
-    padding: 8px 14px;
-    border-top: 1px solid var(--kp-rule);
-    font-size: 10.5px;
-    color: var(--kp-ink3);
-  }
-
-  .add-tip.quick-tip {
-    color: var(--kp-cue);
-  }
-
-  .quick-tip-mark {
-    display: inline-block;
-    margin-right: 6px;
-    font-family: var(--kp-font-mono);
-  }
-
-  /* 抽屉：从右边滑进来，不把画布挤窄。 */
-  .drawer {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 30;
-    display: flex;
-    flex-direction: column;
-    width: min(390px, 42vw);
-    min-width: 320px;
-    border-left: 1px solid var(--kp-rule-strong);
-    background: var(--kp-card);
-    animation: drawer-in 160ms cubic-bezier(0.2, 0.7, 0.3, 1);
-  }
-
-  @keyframes drawer-in {
-    from { transform: translateX(18px); opacity: 0; }
-    to { transform: translateX(0); opacity: 1; }
-  }
-
-  .drawer-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 16px 18px 13px;
-    border-bottom: 1px solid var(--kp-rule);
-  }
-
-  .drawer-heading {
-    min-width: 0;
-  }
-
-  .drawer-cat {
-    display: inline-block;
-    margin-bottom: 5px;
-    font: 500 9px/1 var(--kp-font-mono);
-    letter-spacing: 0.14em;
-    color: var(--kp-ink3);
-  }
-
-  .drawer-cat.flow { color: var(--kp-signal); }
-  .drawer-cat.loop { color: var(--kp-ink2); }
-
-  .drawer-head h2 {
-    margin: 0;
-    font: 500 18px/1.25 var(--kp-font-serif);
-    letter-spacing: 0.02em;
-  }
-
-  .drawer-origin {
-    display: block;
-    margin-top: 3px;
-    font: 400 10px/1 var(--kp-font-mono);
-    color: var(--kp-ink3);
-  }
-
-  .drawer-x {
-    width: 24px;
-    height: 24px;
-    margin-top: -2px;
-    border-radius: 50%;
-    color: var(--kp-ink3);
-    font-size: 18px;
-    line-height: 1;
-    cursor: pointer;
-  }
-
-  .drawer-x:hover {
-    background: var(--kp-field);
-    color: var(--kp-ink);
-  }
-
-  .drawer-body {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    padding: 2px 18px 24px;
-  }
-
-  .drawer-multi {
-    margin: 12px 0 2px;
-    padding: 8px 10px;
-    border-left: 2px solid var(--kp-signal);
-    background: var(--kp-card);
-    color: var(--kp-ink2);
-    font-size: 11.5px;
-    line-height: 1.5;
-  }
-
-  .drawer-multi strong {
-    color: var(--kp-signal);
-    font-weight: 600;
-  }
-
-  .drawer-multi-origins {
-    color: var(--kp-ink3);
-    font-family: var(--kp-font-mono);
-    font-size: 10.5px;
-  }
-
-  .drawer-warn {
-    margin: 12px 0 2px;
-    padding: 8px 10px;
-    border-left: 2px solid var(--kp-signal);
-    background: var(--kp-signal-off);
-    color: var(--kp-ink2);
-    font-size: 11.5px;
-    line-height: 1.5;
-  }
-
-  .drawer-foot {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-    padding: 10px 12px;
-    border-top: 1px solid var(--kp-rule);
-    background: var(--kp-card);
-  }
-
-  .drawer-foot .ghost {
-    height: 27px;
-    padding: 0 8px;
-    font-size: 11.5px;
-  }
-
-  .drawer-foot .danger {
-    color: var(--kp-critical);
-  }
-
-  .drawer-foot .danger:hover {
-    background: var(--kp-field);
-  }
-
-  @media (max-width: 900px) {
-    .drawer {
-      width: min(360px, 82vw);
-    }
-
-    .add-panel {
-      width: calc(100vw - 32px);
-      grid-template-columns: 1fr;
-    }
-
-    .add-group {
-      border-right: 0;
-      border-bottom: 1px solid var(--kp-rule);
-    }
+  .shell { display: grid; grid-template-columns: var(--kp-rail-width) minmax(0,1fr); height: 100%; position: relative; }
+  .workbench { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
+  .workbench > :global(*) { flex-shrink: 0; }
+  .workbench > .body { flex: 1 1 0; position: relative; min-height: 0; min-width: 0; overflow: hidden; }
+  @media (prefers-reduced-motion: no-preference) {
+    .returning-from-settings { animation: settings-return 180ms ease-out; }
+    @keyframes settings-return { from { opacity: .55; } to { opacity: 1; } }
+  }
+  .actions, .toolbar, .edit-actions, .canvas-meta, .output-actions, .drawer-foot { display: flex; align-items: center; }
+  .actions { gap: 7px; }
+  .toolbar { gap: 12px; padding: 7px clamp(12px, 2vw, 28px); border-bottom: 1px solid var(--kp-rule); background: var(--kp-card); }
+  .edit-actions { gap: 2px; margin-left: auto; }
+  .ghost, .outline, .primary, .stop, .palette-add, .layout-toggle, .layout-reset, .output-pill, .drawer-x { display: inline-flex; justify-content: center; align-items: center; gap: 6px; min-height: 31px; padding: 0 9px; border: 1px solid transparent; border-radius: var(--kp-radius-control); font-size: 12px; font-weight: 550; color: var(--kp-ink2); white-space: nowrap; }
+  .ghost:hover:not(:disabled), .layout-reset:hover, .output-pill:hover, .drawer-x:hover { color: var(--kp-ink); background: var(--kp-field); }
+  .outline, .palette-add, .record-group { border: 1px solid var(--kp-rule); background: var(--kp-card); }
+  .outline:hover:not(:disabled), .palette-add:hover, .palette-add.open { color: var(--kp-signal); border-color: var(--kp-signal); }
+  .primary, .palette-add { color: var(--kp-on-signal); background: var(--kp-signal); border-color: var(--kp-signal); }
+  .primary, .stop { padding: 0 14px; }
+  .primary:hover:not(:disabled), .palette-add:hover, .palette-add.open { color: var(--kp-on-signal); background: var(--kp-signal-hover); }
+  .primary:active:not(:disabled), .palette-add:active { background: var(--kp-signal-pressed); }
+  .play { width: 14px; height: 14px; fill: currentColor; }
+  button:disabled { opacity: .48; }
+  .actions .primary:disabled { color: var(--kp-ink3); background: var(--kp-card-2); border-color: var(--kp-rule); opacity: .75; }
+  .stop, .mini-stop { color: var(--kp-critical); background: var(--kp-card); border: 1px solid currentColor; }
+  .icon-only, .drawer-x { width: 31px; padding: 0; }
+  .sep { height: 17px; width: 1px; margin: 0 4px; background: var(--kp-rule); }
+  .record-group, .ops-group, .palette { position: relative; display: flex; align-items: center; }
+  .record-group { gap: 0; border-radius: var(--kp-radius-control); }
+  .record-group .ghost { min-height: 29px; border: 0; }
+  .record-group .rec-caret { width: 23px; padding: 0; border-left: 1px solid var(--kp-rule); border-radius: 0 var(--kp-radius-control) var(--kp-radius-control) 0; }
+  .rec-dot { display: inline-block; flex: none; width: 10px; height: 10px; border: 2px solid var(--kp-critical); border-radius: 50%; }
+  .rec-dot.on, .ghost.on .rec-dot { background: var(--kp-critical); }
+  .canvas-meta { min-width: 0; gap: 7px; }
+  .editor-views { position: relative; display: grid; grid-template-columns: 1fr 1fr; flex: none; padding: 2px; isolation: isolate; border: 1px solid var(--kp-rule); border-radius: var(--kp-radius-control); background: var(--kp-field); }
+  .editor-views::before { content: ''; position: absolute; z-index: -1; inset: 2px auto 2px 2px; width: calc(50% - 2px); border: 1px solid var(--kp-rule); border-radius: 4px; background: var(--kp-card); box-shadow: 0 1px 2px rgb(0 0 0 / .09); }
+  .editor-views.canvas-active::before { transform: translateX(100%); }
+  .view-choice { display: inline-flex; justify-content: center; align-items: center; gap: 5px; min-height: 26px; padding: 0 7px; font-size: 12px; font-weight: 550; white-space: nowrap; color: var(--kp-ink2); border-radius: 4px; }
+  .view-choice[aria-pressed='true'] { color: var(--kp-signal); }
+  .view-choice:hover { color: var(--kp-signal); }
+  .view-choice:focus-visible { outline: 2px solid var(--kp-cue); outline-offset: -1px; }
+  .meta-count { white-space: nowrap; font: 12px/1.4 var(--kp-font-mono); color: var(--kp-ink3); }
+  .layout-toggle, .layout-reset { min-height: 27px; padding: 0 7px; }
+  .layout-toggle { background: var(--kp-field); }
+  .layout-toggle.active { background: var(--kp-signal-off); color: var(--kp-signal); }
+  .layout-reset { font-weight: 400; }
+  .ops-menu, .record-menu, .add-panel, .help-card { z-index: 45; position: absolute; background: var(--kp-card); border: 1px solid var(--kp-rule); border-radius: var(--kp-radius-panel); box-shadow: 0 8px 24px rgb(12 36 46 / .14); overflow: auto; }
+  .ops-menu, .record-menu { right: 0; top: calc(100% + 7px); width: 214px; max-height: calc(100vh - 90px); padding: 5px; }
+  .record-menu { width: 228px; }
+  .ops-menu button, .record-menu button { width: 100%; padding: 7px 9px; text-align: left; border-radius: 4px; font-size: 13px; }
+  .ops-menu button:hover:not(:disabled), .record-menu button:hover { background: var(--kp-field); }
+  .ops-menu hr { margin: 4px; border: 0; border-top: 1px solid var(--kp-rule); }
+  .record-tip, .add-tip { color: var(--kp-ink3); border-top: 1px solid var(--kp-rule); font-size: 12px; line-height: 1.55; }
+  .record-tip { padding: 8px 6px 4px; margin: 3px 0 0; }
+  .add-panel { left: 0; top: calc(100% + 7px); display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); width: min(740px, calc(100vw - var(--kp-rail-width) - 45px)); max-height: calc(100vh - 150px); }
+  .add-group { min-width: 0; padding: 13px 8px 8px; }
+  .add-group + .add-group { border-left: 1px solid var(--kp-rule); }
+  .add-group header { display: flex; align-items: center; gap: 7px; margin: 0 6px 8px; font-size: 13px; font-weight: 650; }
+  .swatch { width: 11px; height: 10px; background: var(--kp-ink2); }
+  .swatch-flow { background: var(--kp-signal); clip-path: polygon(20% 0,80% 0,100% 50%,80% 100%,20% 100%,0 50%); }
+  .swatch-loop { width: 14px; border-radius: 999px; }
+  .swatch-action { border-radius: 2px; }
+  .add-item { display: grid; grid-template-columns: 15px 1fr auto; align-items: center; gap: 7px; width: 100%; padding: 6px; text-align: left; border-radius: 4px; font-size: 12px; }
+  .add-item small { font-size: 10px; color: var(--kp-ink3); }
+  .add-item:hover, .add-item:focus-visible { background: var(--kp-signal-off); }
+  .add-tip { grid-column: 1/-1; margin: 0; padding: 8px 14px; }
+  .add-tip.quick-tip { color: var(--kp-signal); }
+  .canvas-body { display: flex; }
+  .canvas-body > :global(.home) { flex: 1; min-width: 0; }
+  .canvas-stage { flex: 1; position: relative; min-height: 0; min-width: 0; }
+  .editor-surface { position: absolute; inset: 0; }
+  .editor-surface[hidden] { display: none; }
+  @media (prefers-reduced-motion: no-preference) {
+    .editor-views::before { transition: transform 170ms cubic-bezier(.2,.75,.2,1); }
+    .view-choice { transition: color 140ms ease; }
+    .editor-surface:not([hidden]) { animation: editor-view-in 150ms ease-out both; }
+    @keyframes editor-view-in { from { opacity: .55; } to { opacity: 1; } }
+  }
+  .drawer { flex: 0 0 clamp(300px, 29vw, 396px); display: flex; flex-direction: column; min-height: 0; min-width: 0; border-left: 1px solid var(--kp-rule); background: var(--kp-card); }
+  .drawer-head { display: flex; justify-content: space-between; gap: 8px; padding: 14px 15px 12px; border-bottom: 1px solid var(--kp-rule); }
+  .drawer-heading { min-width: 0; }
+  .drawer-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 11px; color: var(--kp-ink3); }
+  .drawer-meta span + span { padding-left: 8px; border-left: 1px solid var(--kp-rule); }
+  .drawer-head h2 { display: flex; align-items: center; gap: 9px; margin: 7px 0 0; font-size: 18px; line-height: 1.4; }
+  .step-symbol { display: grid; place-items: center; width: 29px; height: 29px; border-radius: 6px; background: var(--kp-signal-off); color: var(--kp-signal); }
+  .drawer-x { align-self: flex-start; }
+  .drawer-body { flex: 1; min-height: 0; overflow: auto; padding: 0 16px 20px; }
+  .drawer-warn, .drawer-multi { padding: 8px 10px; margin: 12px 0 0; border-radius: 5px; background: var(--kp-signal-off); color: var(--kp-ink2); font-size: 12px; }
+  .drawer-failure { display: grid; gap: 4px; padding: 9px 10px; margin: 12px 0 0; border-radius: 5px; border-left: 2px solid var(--kp-critical); background: color-mix(in srgb, var(--kp-critical) 9%, var(--kp-card)); color: var(--kp-ink); font-size: 12px; overflow-wrap: anywhere; }
+  .drawer-failure strong, .locate-failure { color: var(--kp-critical); }
+  .drawer-canvas-link { margin-top: 8px; color: var(--kp-signal); }
+  .drawer-multi-origins, .shot-name, .mono, .json, .run, .help-env code { font-family: var(--kp-font-mono); }
+  .drawer-foot { gap: 3px; padding: 7px 10px; border-top: 1px solid var(--kp-rule); }
+  .drawer-foot .danger { color: var(--kp-critical); margin-left: auto; }
+  .section, .output h2 { font-size: 14px; margin: 12px 0 7px; }
+  .shot { margin: 0 0 12px; }
+  .shot-frame { display: grid; place-items: center; width: 100%; border-radius: 6px; background: var(--kp-field); }
+  .shot-frame img { display: block; max-width: 100%; max-height: 145px; }
+  .shot figcaption, .shot-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+  .shot figcaption { justify-content: space-between; margin-top: 6px; }
+  .shot-name, .shot-hint { color: var(--kp-ink3); overflow-wrap: anywhere; }
+  .linkish, .disclosure { color: var(--kp-signal); font-size: 12px; }
+  .disclosure { padding: 5px 0; margin-top: 8px; }
+  .json, .run { user-select: text; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+  .json { padding: 8px; background: var(--kp-field); }
+  .foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 32px; padding: 2px clamp(10px, 1.6vw, 24px); border-top: 1px solid var(--kp-rule); background: var(--kp-card-2); }
+  .status { min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--kp-ink2); font-size: 11px; }
+  .status .dim, .status .mono, .notice { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .status-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--kp-signal); }
+  .status-dot.warn { background: var(--kp-critical); }
+  .status-dot.offline { border: 1px solid var(--kp-ink3); background: transparent; }
+  .notice { min-width: 0; margin-left: 4px; user-select: text; }
+  .notice.bad, .err, .trouble { color: var(--kp-critical); }
+  .output-pill { min-height: 25px; flex: none; }
+  .output-pill[aria-expanded='true'] { background: var(--kp-card); color: var(--kp-signal); }
+  .output { display: flex; flex-direction: column; max-height: min(32vh, 250px); min-height: 0; overflow: auto; padding: 5px 18px 8px; border-top: 1px solid var(--kp-rule); background: var(--kp-card); }
+  .output header, .trouble { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; justify-content: space-between; }
+  .output header { flex: none; }
+  .output h2 { margin: 0; }
+  .output .small { min-height: 26px; }
+  .output p, .trouble { font-size: 12px; }
+  .output-empty { margin: 5px 0; color: var(--kp-ink3); }
+  .run { overflow: auto; min-height: 0; margin: 4px 0; padding: 7px 10px; background: var(--kp-field); }
+  .help-card { top: 56px; right: 14px; width: min(405px, calc(100vw - 28px)); max-height: calc(100% - 76px); padding: 15px 18px; }
+  .help-card header { display: flex; justify-content: space-between; align-items: center; }
+  .help-card h3 { margin: 0; font-size: 15px; }
+  .help-card dl { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 5px 12px; margin: 13px 0; font-size: 12px; }
+  .help-card dt { font-weight: 600; }
+  .help-card dd { margin: 0; color: var(--kp-ink2); }
+  .help-env { font-size: 12px; user-select: text; overflow-wrap: anywhere; }
+  .mini { display: flex; align-items: center; gap: 10px; height: 100%; padding: 0 8px 0 4px; background: var(--kp-card); border: 1px solid var(--kp-rule); }
+  .mini-drag { width: 14px; align-self: stretch; background: radial-gradient(var(--kp-rule-strong) 1px, transparent 1px) 50% / 4px 4px repeat-y; cursor: grab; }
+  .mini-title, .mini-clock, .mini-stop { flex: none; font-size: 13px; }
+  .mini-title { font-weight: 650; } .mini-clock { font-family: var(--kp-font-mono); }
+  .mini-hint { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--kp-ink3); }
+  .mini-stop { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: var(--kp-radius-control); }
+  .square { width: 9px; height: 9px; border-radius: 2px; background: currentColor; }
+  @media (max-width: 950px) { .edit-actions .ghost { gap: 4px; padding: 0 6px; } .toolbar { gap: 9px; } }
+  @media (max-width: 800px) { .edit-actions .ghost span { display: none; } .edit-actions .ghost { width: 30px; } .add-item { grid-template-columns: 15px minmax(0,1fr); } .add-item small { display: none; } }
+  @media (max-width: 650px) { .canvas-body { flex-direction: column; } .drawer { flex-basis: 48%; border-left: none; border-top: 1px solid var(--kp-rule); } .drawer-head { padding: 7px 14px; } .drawer-head h2 { margin-top: 2px; } }
+  @media (max-width: 600px) {
+    .shell { grid-template: 44px minmax(0,1fr) / minmax(0,1fr); }
+    .toolbar { flex-wrap: wrap; gap: 4px 8px; padding: 5px 10px; }
+    .canvas-meta { gap: 3px; } .edit-actions { flex-wrap: wrap; } .record-menu { left: 0; right: auto; }
+    .add-panel { width: calc(100vw - 22px); max-height: 55vh; grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .status { flex-wrap: nowrap; } .status .dim:nth-child(3) { display: none; }
+    .output { padding-inline: 11px; } .actions { gap: 5px; }
+    .output-actions { flex-wrap: wrap; }
   }
 </style>

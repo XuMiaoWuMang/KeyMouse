@@ -64,7 +64,7 @@ internal static class WindowTests
         Harness.Group("candidate preference");
 
         var main = Win("main");
-        var popup = Win("popup", owner: main.Handle);   // WinUI bridge / dialog shape
+        var popup = Win("popup", owner: main.Handle);   // owned dialog
         var hidden = Win("hidden", visible: false);
         var hiddenOwned = Win("hidden-owned", visible: false, owner: main.Handle);
         var otherMain = Win("other-main");

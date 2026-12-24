@@ -97,8 +97,7 @@ jobs:
         working-directory: src/KeyMouse.EditorUI
         run: pnpm install --frozen-lockfile
 
-      # gui 标签发布的是编辑器（含安装程序）：它要自包含的 WinUI 运行时，
-      # 构造过程和本地打包完全一致——同一个脚本，少一条"CI 与本地不一致"的岔路。
+      # gui 标签与本地使用同一脚本，打包 Tauri 编辑器、CLI 和安装程序。
       - name: Pack the editor installer (gui-v* tag)
         if: startsWith(github.ref, 'refs/tags/gui-')
         shell: pwsh

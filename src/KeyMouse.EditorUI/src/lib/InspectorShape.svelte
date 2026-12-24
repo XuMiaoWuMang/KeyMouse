@@ -122,12 +122,12 @@
                 role="switch"
                 aria-checked={relativeShape(field)}
                 aria-label="客户区相对坐标"
-                title={relativeShape(field) ? '后台客户区：直接操作或读取目标窗口，不移动系统鼠标' : '屏幕绝对坐标'}
+                title={relativeShape(field) ? '坐标相对目标客户区。鼠标动作在目标位于前台时移动系统光标，位于后台时向窗口发送操作。' : '屏幕绝对坐标'}
                 on:click={() => toggleSpace(field)}
               >
                 <span class="knob"></span>
               </button>
-              <span class="space-side" class:on={relativeShape(field)}>客户区 · 后台</span>
+              <span class="space-side" class:on={relativeShape(field)}>客户区</span>
             </div>
           {:else}
             <label class="space-row">
@@ -180,6 +180,8 @@
     {:else if field.kind === 'int'}
       <input
         type="number"
+        aria-label={label(field)}
+        placeholder={asText(field.default)}
         min={field.min}
         max={field.max}
         value={asText(readPath(step, `${prefix}.${field.name}`))}

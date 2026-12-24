@@ -190,6 +190,9 @@ internal static class NativeInput
     {
         var (_, up, data) = ButtonFlags(button);
         Send(Mouse(0, 0, data, up));
+        // A screen-space release can complete an earlier foreground client-space press.
+        var held = ExecutionMode.ClientButtons;
+        if (held?.TryGetValue(button, out var press) == true && press.Foreground) held.Remove(button);
     }
 
     public static void Click(string button, int count, int intervalMs)
@@ -282,7 +285,7 @@ internal static class NativeInput
     /// <summary>Types text through KEYEVENTF_UNICODE - layout and IME independent.</summary>
     public static void TypeText(string text, int intervalMs)
     {
-        // 换行有三种写法：\r\n（Windows 文件）、\n（JSON 转义）、\r（WinUI TextBox 就是这么存换行的）。
+        // 换行有三种写法：\r\n（Windows 文件）、\n（JSON 转义）、\r（旧流程可能使用这种写法）。
         // 一律折成 \n，否则裸 \r 会被当成 CRLF 的前半个字符跳掉——编辑器里改过的多行文本就一个回车都不发。
         text = text.Replace("\r\n", "\n").Replace('\r', '\n');
 

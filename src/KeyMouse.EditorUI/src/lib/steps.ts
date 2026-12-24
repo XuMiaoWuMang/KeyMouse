@@ -108,7 +108,7 @@ export function makeStep(type: StepType): FlowStep {
       return { type, delta: -120 };
     case 'wait-text':
     case 'click-text':
-      return { type, text: '', match: 'contains', timeoutMs: 8000 };
+      return { type, text: '', match: 'contains', timeoutMs: 30000 };
     case 'wait-window':
       return { type, timeoutMs: 8000 };
     case 'read-text':

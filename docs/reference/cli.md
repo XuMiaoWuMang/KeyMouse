@@ -147,7 +147,7 @@ KeyMouse background invoke      @targetArgs --id ApplyButton
 
 ## 输入目标与权限
 
-屏幕输入作用在交互桌面。选择器指定目标后才有目标资格与焦点检查；`--focus-policy never` 不会将普通键盘命令转换成后台控件消息。可后台回放的是有有效目标的客户区鼠标步骤；跨用户、会话或权限边界会被拒绝。最小化目标不能一概而论，见[后台验证边界](../dev/background-input-feasibility.md)。`--allow-restore` 是同意还原，不是跳过检查。
+屏幕输入作用在交互桌面。选择器指定目标后才有目标资格与焦点检查；`--focus-policy never` 不会将普通键盘命令转换成后台控件消息。客户区鼠标步骤根据目标窗口是否在前台选择输入方式：目标在前台时使用系统鼠标，在后台时直接操作该窗口。跨用户、会话或权限边界会被拒绝。最小化目标不能一概而论，见[后台验证边界](../dev/background-input-feasibility.md)。`--allow-restore` 是同意还原，不是跳过检查。
 
 ## run（脚本）
 

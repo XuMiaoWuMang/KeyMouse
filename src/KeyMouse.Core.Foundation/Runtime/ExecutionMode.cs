@@ -22,5 +22,26 @@ internal sealed class ExecutionMode : IDisposable
     internal static void NoteInjected(int count) { if (Current.Value is { } run) Interlocked.Add(ref run._injected, count); }
     internal static void NoteSuppressed(int count) { if (Current.Value is { } run) Interlocked.Add(ref run._suppressed, count); }
 
-    public void Dispose() => Current.Value = null;
+    internal sealed record ClientPress(nint Root, uint Pid, nint MessageWindow, Action Release)
+    {
+        internal bool Foreground => MessageWindow == 0;
+    }
+    private readonly Dictionary<string, ClientPress> _clientButtons = new(StringComparer.OrdinalIgnoreCase);
+    internal static Dictionary<string, ClientPress>? ClientButtons => Current.Value?._clientButtons;
+
+    internal void ReleaseClientButtons()
+    {
+        foreach (var press in _clientButtons.Values)
+        {
+            try { press.Release(); }
+            catch (Exception e) { CommandOutput.Out.WriteLine("客户区鼠标松键失败：" + e.Message); }
+        }
+        _clientButtons.Clear();
+    }
+
+    public void Dispose()
+    {
+        try { ReleaseClientButtons(); }
+        finally { Current.Value = null; }
+    }
 }

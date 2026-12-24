@@ -39,6 +39,10 @@ fn integrity_rid() -> Option<u32> {
     }
 }
 
+pub fn is_elevated() -> bool {
+    integrity_rid().is_some_and(|rid| rid >= 0x3000)
+}
+
 pub fn reject_low_integrity() -> bool {
     // This is a startup diagnostic, not an authorization check. On query failure try normal startup.
     if !integrity_rid().is_some_and(|rid| rid < 0x2000) {

@@ -33,6 +33,7 @@ export interface FlowProbe {
   region?: FlowRegion;
   match?: 'contains' | 'exact' | 'fuzzy';
   maxErrors?: number;
+  attemptTimeoutMs?: number;
 }
 
 /** 单步前提（`when`）；与 `FlowCondition` 对齐。 */
@@ -43,6 +44,7 @@ export interface FlowWhen {
   match?: 'contains' | 'exact' | 'fuzzy';
   maxErrors?: number;
   timeoutMs?: number;
+  attemptTimeoutMs?: number;
   intervalMs?: number;
   confirm?: number;
   else?: 'skip' | 'fail';
@@ -62,6 +64,7 @@ export interface FlowStep {
   match?: 'contains' | 'exact' | 'fuzzy';
   maxErrors?: number;
   timeoutMs?: number;
+  attemptTimeoutMs?: number;
   intervalMs?: number;
   durationMs?: number;
   confirm?: number;
@@ -247,7 +250,7 @@ export function normalizeKeySteps(steps: FlowStep[]): void {
 }
 
 /**
- * 一行摘要。规则和 WinUI 版的 `StepVm.Summary` 一致：**说"这一步做什么"，
+ * 一行摘要：**说"这一步做什么"，
  * 不说"字段是什么"**——参数只写人会关心的那几个。
  */
 export function stepSummary(step: FlowStep): string {

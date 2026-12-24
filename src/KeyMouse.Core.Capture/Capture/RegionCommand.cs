@@ -42,6 +42,11 @@ internal static class RegionCommand
         var (positional, options) = CommandLine.Parse(args, "rect");
         bool pointMode = options.ContainsKey("point");
 
+        if (positional is ["coordinates"] && options.Count == 0 && !g.HasSelector)
+        {
+            RegionPicker.Pick(pointMode: true, coordinates: true);
+            return 0;
+        }
         if (positional.Count == 0)
             throw new ArgumentException("region：需要一个子命令（目前只有 pick）");
         if (!string.Equals(positional[0], "pick", StringComparison.OrdinalIgnoreCase))

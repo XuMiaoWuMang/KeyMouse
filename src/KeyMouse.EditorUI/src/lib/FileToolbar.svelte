@@ -1,124 +1,47 @@
 <script lang="ts">
-  export let fileLabel: string;
-  export let dirty: boolean;
-  export let path: string | null;
+  import { desktop } from './desktop';
+  import WindowControls from './WindowControls.svelte';
+
+  export let section: string;
+  export let fileLabel: string | null = null;
+  export let dirty = false;
+  export let path: string | null = null;
 </script>
 
-  <header class="topbar">
-    <div class="brand">
-      <span class="mark" aria-hidden="true">▞</span>
-      <span class="product">KeyMouse</span>
-      <span class="kind">流程编辑器</span>
-    </div>
+<header class="topbar" class:frameless={desktop} data-tauri-drag-region={desktop ? 'deep' : undefined}>
+  <div class="identity">
+    <span class="product">KeyMouse</span><span class="divider" aria-hidden="true">/</span>
     <div class="doc">
-      <span class="name" class:warn={dirty}>{fileLabel}{#if dirty}<span class="unsaved">未保存</span>{/if}</span>
-      {#if path}<span class="path" title={path}>{path}</span>{/if}
+      <div class="title"><span class="name" title={fileLabel || section}>{fileLabel || section}</span>
+        {#if dirty}<span class="unsaved" title="此流程有未保存的修改">未保存</span>{/if}
+      </div>
+      {#if path}<span class="path" title={path} data-tauri-drag-region="false">{path}</span>{/if}
     </div>
-    <div class="file-actions">
-      <slot />
-    </div>
-  </header>
+  </div>
+  <div class="tools" data-tauri-drag-region="false"><slot /></div>
+  {#if desktop}<WindowControls on:error />{/if}
+</header>
 
 <style>
-  /* ── 顶栏：报头 ───────────────────────────────────────
-     三段：kicker（等宽小字）／衬线文件标题 + 等宽路径／右侧动作。
-     整页只有这一条 1.5px 的实线，下面工具栏、列表、检查器一律发丝线。 */
-  .topbar {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--kp-gap-xl);
-    padding: 13px var(--kp-gap-xl) 11px;
-    border-bottom: 1.5px solid var(--kp-ink);
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--kp-titlebar-height); padding: 0 clamp(14px, 2vw, 28px); background: var(--kp-card); border-bottom: 1px solid var(--kp-rule); }
+  .identity, .title, .tools { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .topbar.frameless { padding-block: 0; padding-right: 0; }
+  .identity { flex: 1; gap: 14px; }
+  .product { color: var(--kp-ink); font: 700 19px/1.25 var(--kp-font); letter-spacing: -.035em; }
+  .divider { color: var(--kp-rule-strong); font: 300 20px/1 var(--kp-font); }
+  .doc { display: grid; min-width: 0; }
+  .name, .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .name { font-weight: 600; }
+  .path { font: 11px/1.5 var(--kp-font-mono); color: var(--kp-ink3); user-select: text; }
+  .unsaved { flex: none; color: var(--kp-signal); font-size: 11px; }
+  .unsaved::before { content: ''; display: inline-block; width: 5px; height: 5px; margin: 0 4px 2px 0; border-radius: 50%; background: currentColor; }
+  .tools { flex: none; gap: 6px; }
+  .tools:empty { display: none; }
+  @media (max-width: 850px) { .identity { gap: 9px; } }
+  @media (max-width: 600px) {
+    .topbar { flex-wrap: wrap; gap: 7px; padding: 8px 12px; }
+    .identity { flex: 1 0 100%; } .product { font-size: 16px; }
+    .frameless { row-gap: 0; } .frameless .identity { flex: 1; }
+    .frameless .tools { order: 1; flex-basis: 100%; padding-bottom: 7px; }
   }
-
-  .brand {
-    display: flex;
-    align-items: baseline;
-    gap: 7px;
-    font: 600 10.5px/1 var(--kp-font-mono);
-    letter-spacing: 0.2em;
-    text-transform: uppercase;
-    color: var(--kp-ink2);
-  }
-
-  .mark {
-    color: var(--kp-signal);
-    font-size: 13px;
-    transform: translateY(-1px);
-  }
-
-  .product {
-    font-weight: 600;
-  }
-
-  .kind {
-    color: var(--kp-ink3);
-    font-weight: 500;
-    letter-spacing: 0.14em;
-  }
-
-  /* 打开的是哪个文件：标题在上（衬线），路径在下（等宽、可截断） */
-  .doc {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .doc .name {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    font: 500 17px/1.3 var(--kp-font-serif);
-    letter-spacing: 0.02em;
-    color: var(--kp-ink);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .doc .name.warn {
-    color: var(--kp-ink2);
-  }
-
-  .doc .path {
-    font-size: 11.5px;
-    line-height: 1.4;
-    color: var(--kp-ink3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .unsaved {
-    flex: none;
-    padding: 1px 6px;
-    border: 1px solid var(--kp-signal);
-    border-radius: 2px;
-    color: var(--kp-signal);
-    font: 500 10px/1.5 var(--kp-font-mono);
-    letter-spacing: 0.08em;
-  }
-
-  .file-actions {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-
-  .file-actions :global(.ghost:disabled) {
-    opacity: 0.4;
-  }
-
-  .path {
-    font-family: var(--kp-font-mono);
-    font-size: var(--kp-fs-small);
-    color: var(--kp-ink3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    user-select: text;
-  }
-
 </style>

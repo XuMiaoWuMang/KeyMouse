@@ -1,19 +1,11 @@
 using System.Reflection;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using KeyMouse.Runner;
 
 namespace KeyMouse.Tests;
 
 /// <summary>
-/// 前后端通信契约的一致性检查。
-///
-/// 契约本体在 src/KeyMouse.Runner/runner-protocol.schema.json —— 那是唯一的真相，两侧都必须对上：
-/// 后端（RunnerHost / RunnerEvent）提供什么，前端（编辑器的 KeyMouseBridge）调用什么，
-/// 以及协议本身的规则（终结事件、id 回显、参数袋）。
-///
-/// 这条测试的价值全在"改一边就当场红"：谁加了一个方法、改了一个字段名、或者忘了把它写进契约，
-/// 这里立刻失败，而不是等到运行时表现为"点了没反应"。
+/// 校验 RunnerHost 的方法、参数和事件与 runner-protocol.schema.json 一致。
 /// </summary>
 internal static class RunnerProtocolTests
 {
@@ -35,7 +27,7 @@ internal static class RunnerProtocolTests
             root_.GetProperty("v2Capabilities").EnumerateArray().Select(e => e.GetString()).SequenceEqual(RunnerProtocol.Capabilities));
 
 
-        // ---- 方法：后端真的处理这些，前端真的只调用这些 ----
+        // ---- 方法：服务端处理的方法必须与契约一致 ----
         var declared = Methods(root_).ToHashSet(StringComparer.Ordinal);
         var handled = RunnerProtocol.Methods.ToHashSet(StringComparer.Ordinal);
         Harness.Check(
@@ -43,12 +35,6 @@ internal static class RunnerProtocolTests
             declared.SetEquals(handled),
             "只在契约里: " + string.Join(", ", declared.Except(handled)) +
             " | 只在后端: " + string.Join(", ", handled.Except(declared)));
-
-        var called = FrontEndCalls(root);
-        Harness.Check(
-            $"前端调用的方法都在契约里（前端调用了 {called.Count} 个）",
-            called.IsSubsetOf(declared),
-            "契约里没有: " + string.Join(", ", called.Except(declared)));
 
         // ---- 事件：工厂造得出的，契约都要认识 ----
         var eventKinds = EventKinds(root_).ToHashSet(StringComparer.Ordinal);
@@ -243,23 +229,6 @@ internal static class RunnerProtocolTests
         return request.TryGetProperty("terminal", out var t)
             ? t.EnumerateArray().Select(x => x.GetString()!).ToHashSet(StringComparer.Ordinal)
             : [];
-    }
-
-    /// <summary>
-    /// 前端真正调用的方法名：从编辑器源码里扫 SendAsync("...") 。刻意读源码而不是反射，
-    /// 因为要抓的正是"前端偷偷多调了一个后端不认识的方法"这种事。
-    /// </summary>
-    private static HashSet<string> FrontEndCalls(string repoRoot)
-    {
-        var calls = new HashSet<string>(StringComparer.Ordinal);
-        string bridge = Path.Combine(repoRoot, "editor", "KeyMouse.FlowEditor", "KeyMouseBridge.cs");
-        if (!File.Exists(bridge)) return calls;
-        foreach (Match m in Regex.Matches(File.ReadAllText(bridge), "SendAsync\\(\"([a-z-]+)\""))
-        {
-            calls.Add(m.Groups[1].Value);
-        }
-
-        return calls;
     }
 
     private static string RepoRoot()

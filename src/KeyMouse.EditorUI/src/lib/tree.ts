@@ -342,6 +342,37 @@ export function originOf(steps: readonly FlowStep[], path: NodePath): string {
   return origin;
 }
 
+/** 只接受引擎写出的正整数步号，首节没有 `else` 前缀。 */
+export function parseOrigin(origin: string): NodePath | null {
+  const path: NodePath = [];
+  for (const part of origin.split('.')) {
+    const isElse = part.startsWith('e');
+    const number = isElse ? part.slice(1) : part;
+    const position = Number(number);
+    if ((isElse && path.length === 0) || !Number.isSafeInteger(position) || position < 1 || String(position) !== number) {
+      return null;
+    }
+    path.push({ branch: isElse ? 'else' : 'steps', index: position - 1 });
+  }
+  return path;
+}
+
+/** 在当前文档定位步骤；遇到外部子流程时定位到本文件的调用行。 */
+export function pathOfOrigin(steps: readonly FlowStep[], origin: string): NodePath | null {
+  const path = parseOrigin(origin);
+  if (!path) return null;
+  let siblings = steps;
+  for (let depth = 0; depth < path.length; depth += 1) {
+    const step = siblings[path[depth].index];
+    if (!step) return null;
+    const next = path[depth + 1];
+    if (!next) return path;
+    if (step.type === 'call') return next.branch === 'steps' ? path.slice(0, depth + 1) : null;
+    siblings = branchesOf(step).find((branch) => branch.key === next.branch)?.steps ?? [];
+  }
+  return null;
+}
+
 /** 深度优先的全部步骤：父在子前，成立时在否则前。用来找第一条没填完的步骤。 */
 export function allNodes(steps: readonly FlowStep[]): LocatedStep[] {
   const out: LocatedStep[] = [];

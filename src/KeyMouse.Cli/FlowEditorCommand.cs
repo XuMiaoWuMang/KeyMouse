@@ -32,7 +32,7 @@ internal static class FlowEditorCommand
                 Console.Error.WriteLine($"  {(candidate.Exists ? "有" : "无")} {candidate.Path}（{candidate.Why}）");
             }
             Console.Error.WriteLine();
-            Console.Error.WriteLine("安装版请重新运行安装程序；开发树里先编一次：pwsh tools\\dev\\km.ps1 ba");
+            Console.Error.WriteLine("安装版请重新运行安装程序；开发树里先编一次：pwsh tools\\dev\\km.ps1 ub");
             Console.Error.WriteLine("排障：KeyMouse doctor");
             return 4;
         }

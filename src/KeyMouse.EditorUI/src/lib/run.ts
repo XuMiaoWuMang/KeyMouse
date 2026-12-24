@@ -5,6 +5,8 @@
  * 这几句是界面唯一需要"理解"退出码的地方，所以单独放这儿，配单测。
  */
 
+import { parseOrigin } from './tree';
+
 /**
  * 退出码的含义，逐条对齐 `docs/reference/cli.md` 的「退出码」表。
  *
@@ -81,13 +83,43 @@ export interface StepResult {
 
 /** 报告里的一步。字段名与命令行 `--report` 写出的 JSON 一致。 */
 interface ReportCommand {
-  index?: number;
-  origin?: string;
-  command?: string;
-  exitCode?: number;
-  skipped?: boolean;
+  origin?: unknown;
+  command?: unknown;
+  exitCode?: unknown;
+  skipped?: unknown;
   /** 这一步自己说的话：失败时是错误原因（首行就够），成功时是它做了什么。 */
-  output?: string;
+  output?: unknown;
+}
+
+function reportCommands(text: string): ReportCommand[] {
+  if (!text.trim()) return [];
+  let report: { commands?: unknown } | null;
+  try {
+    report = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(report?.commands)) return [];
+  return report.commands.filter((item): item is ReportCommand => typeof item === 'object' && item !== null);
+}
+
+export interface ReportFailure {
+  origin: string;
+  code: number;
+  reason: string;
+}
+
+/** 按运行顺序找实际失败的步骤。循环下一次成功不会覆盖已发生的失败。 */
+export function firstReportFailure(text: string): ReportFailure | null {
+  for (const entry of reportCommands(text)) {
+    const { origin, exitCode: code, command, output } = entry;
+    if (entry.skipped === true || typeof code !== 'number' || !Number.isInteger(code) || code === 0 || code === 7) continue;
+    if (typeof origin !== 'string' || !parseOrigin(origin)) continue;
+    const reason = (typeof output === 'string' ? firstLine(output) : '') ||
+      (typeof command === 'string' ? firstLine(command) : '');
+    return { origin, code, reason };
+  }
+  return null;
 }
 
 /**
@@ -98,35 +130,23 @@ interface ReportCommand {
  * 同一行走；循环跑三遍时最后一次的结果留在那一行上——这正是"这一行长什么样"该表达的。
  */
 export function resultsFromReport(text: string, dry: boolean): Record<string, StepResult> {
-  if (!text.trim()) return {};
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return {};
-  }
-
-  const commands = (parsed as { commands?: unknown }).commands;
-  if (!Array.isArray(commands)) return {};
-
   const results: Record<string, StepResult> = {};
-  for (const raw of commands) {
-    const entry = raw as ReportCommand;
+  for (const entry of reportCommands(text)) {
     const origin = typeof entry.origin === 'string' ? entry.origin : '';
-    if (!origin) continue; // 脚本模式的报告没有行号，跳过比编一个更诚实
+    if (!parseOrigin(origin)) continue; // 脚本模式的报告没有行号，跳过比编一个更诚实
 
     const code = typeof entry.exitCode === 'number' ? entry.exitCode : 0;
-    const command = (entry.command ?? '').trim();
+    const skipped = entry.skipped === true;
+    const command = typeof entry.command === 'string' ? entry.command.trim() : '';
     // 失败时把命令行自己说的话摆到行上：用户要知道的是"窗口被最小化了"，
     // 而不是"KeyMouse window focus --process HYP"。
-    const said = !entry.skipped && code !== 0 ? firstLine(entry.output ?? '') : '';
+    const said = !skipped && code !== 0 && typeof entry.output === 'string' ? firstLine(entry.output) : '';
     let text: string;
-    if (entry.skipped) text = command ? `跳过：${command}` : '跳过';
+    if (skipped) text = command ? `跳过：${command}` : '跳过';
     else if (code === 0) text = command;
     else text = said ? `退出码 ${code}：${said}` : command ? `退出码 ${code}：${command}` : `退出码 ${code}`;
 
-    results[origin] = { ok: !entry.skipped && code === 0, text, dry };
+    results[origin] = { ok: !skipped && code === 0, text, dry };
   }
 
   // 子流程内联、循环展开时，命令行给的是 `2.1`、`2.2` 这种位置，而"调用另一个流程"

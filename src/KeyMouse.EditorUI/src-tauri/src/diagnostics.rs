@@ -114,7 +114,7 @@ pub fn collect_diagnostics() -> Result<String, String> {
 
 fn format_runtime(info: &layout::RuntimeInfo) -> String {
     // `cliPath` / `cliVersion` 找不到时是 `None`：这里写成"没找到"，别让诊断文件里出现 `None`。
-    let cli = info.cli_path.as_deref().unwrap_or("（没找到命令行）");
+    let cli = info.cli_path.as_deref().or(info.cli_error.as_deref()).unwrap_or("（没找到命令行）");
     let version = info.cli_version.as_deref().unwrap_or("（没读到版本）");
     let repo = info.repo_root.as_deref().unwrap_or("（不在开发树里）");
     format!(

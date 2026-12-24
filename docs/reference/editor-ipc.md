@@ -34,7 +34,8 @@ Svelte 页面通过 Tauri `invoke` 调用 Rust 命令，通过 `shell://…` 事
 
 ```ts
 type RuntimeInfo = {
-  cliPath: string | null;     // 找到的命令行；null 表示没找到
+  cliPath: string | null;     // 能正常报告版本的命令行；没有则为 null
+  cliError: string | null;    // 没有可启动 CLI 时给出原因、路径与修复方法
   cliVersion: string | null;  // 命令行自报的产品版本；没找到时为 null
   environment: 'development' | 'installed' | 'unknown';
   repoRoot: string | null;    // 开发树的仓库根；安装版为 null
@@ -48,15 +49,14 @@ type RuntimeInfo = {
 而这里要解析它的文字，猜码页就会把中文解码成 `���`。这条开关写在
 [命令行参考 · 输出编码](cli.md#输出编码)。
 
-`cliPath` 的搜索顺序必须与 `src\KeyMouse.Core.Foundation\Product\ProductLayout.cs` 的 `CliCandidates()`
-一致，否则会出现"编辑器说找到了、doctor 说没有"的错位：
+候选 CLI 必须能成功执行 `KeyMouse.exe --version`。当前编辑器进程中的设置、播放和录制共用第一个可启动的 CLI。
 
-1. 环境变量 `KEYMOUSE_CLI`
+1. 环境变量 `KEYMOUSE_CLI`（显式指定时不回退）
 2. `<仓库根>\artifacts\cli\KeyMouse.exe`
-3. `<仓库根>\src\KeyMouse.Cli\bin\Release\net10.0-windows\KeyMouse.exe`
+3. `<仓库根>\src\KeyMouse.Cli\bin\{Release,Debug}\net10.0-windows\`，每个目录先查普通产物，再查 `win-x64\`
 4. 自己所在目录
 5. 自己所在目录下的 `cli\`
-6. `PATH`
+6. 仅非开发树且没有随附 CLI 时查 `PATH`
 
 `environment` 的判定：从自己所在目录往上找，同时有 `KeyMouse.sln` 与 `Directory.Build.props`
 的目录即仓库根，找到就是 `development`，否则 `installed`。
@@ -137,7 +137,7 @@ type FlowFile = {
 | 方向 | 名字 | 说明 |
 | --- | --- | --- |
 | 事件 | `shell://open-external` | `string`：第二次启动时点名要打开的文件绝对路径 |
-| 事件 | `shell://close-requested` | 见下一节 |
+| 事件 | `shell://quit-requested` | 托盘菜单请求退出，见「关窗」 |
 
 界面收到 `shell://open-external` 后走和「打开」完全相同的路：有未保存改动先问一句，
 问完再 `open_flow`。不要在这里另写一套"直接替换文档"的快速路径——两条路迟早给出两种结果。
@@ -148,7 +148,7 @@ Rust 只搬一句话。真正读盘还是 `open_flow`。
 ## 契约与取点
 
 界面里"这一步有哪些字段、哪个必填、枚举有哪些值"不写在前端：`KeyMouse schema` 就是唯一
-来源，老外壳（WinUI）和新外壳读的是同一份。取点/取块同理，浮层与坐标换算都在命令行的
+来源。取点/取块同理，浮层与坐标换算都在命令行的
 `region pick` 里，外壳不问路径、不算坐标。
 
 ### `flow_schema() -> SchemaPayload`
@@ -161,11 +161,10 @@ Rust 只搬一句话。真正读盘还是 `open_flow`。
 外壳缓存整份 JSON，界面自己解析（`src/lib/schema.ts`）。**不要**在 Rust 里挑字段转发：
 契约加一个字段就得改一次壳，等于把"改契约不用改界面"这件事废掉。
 
-**契约的来源是命令行，不是仓库里的文件**：编辑器的 `flow_schema` 每次都去问
-`runtime_info.cliPath` 那个 `KeyMouse.exe`。
+**流程契约的来源是命令行**：编辑器的 `flow_schema` 首次去问 `runtime_info.cliPath` 那个 `KeyMouse.exe`，此后复用缓存。
 
 - 拿着**开发树的** `artifacts\cli\KeyMouse.exe`：它会直接读仓库里的
-  `src/KeyMouse.Core.Flow.Validation\flow.schema.json`，改完文件刷新界面就生效，不用重建。
+  `src/KeyMouse.Core.Flow.Validation\flow.schema.json`，改完文件重启编辑器就生效，不用重建。
 - 拿着**安装版**的 exe，或开发树里那个 `artifacts\cli` 还没重建：读到的是**编译时内嵌**的那一份，
   改源码文件不会影响它。
 
@@ -205,24 +204,21 @@ Rust 只搬一句话。真正读盘还是 `open_flow`。
 
 ## 关窗
 
-外壳不解析流程内容，所以它自己不知道"脏了没有"。界面每次改动后推一次标记，外壳只在
-用户点 × 时用它决定"直接关"还是"先问一句"。
+主窗口通过 Tauri `onCloseRequested` 拦截标题栏 ×、`Alt+F4` 等关闭请求。默认为询问，预选「隐藏到托盘」。
+关窗选择独立于文档确认：隐藏不丢弃改动；只有确定要退出时，界面才检查当前流程及展开的子流程。
 
 | 命令 | 入参 | 出参 |
 | --- | --- | --- |
-| `set_dirty` | `dirty: boolean` | — |
-| `close_window` | — | —（`destroy()`，不再走 `CloseRequested`） |
+| `close_preferences` | — | `{ action: 'tray' \| 'exit', ask: boolean }` |
+| `save_close_preferences` | `preferences`：同上 | —；写入编辑器设置，失败时返回错误 |
+| `apply_window_close` | `action: 'tray' \| 'exit'`、`remember: boolean` | —；仅主窗可用。先确保托盘可恢复再隐藏，或记下尺寸并退出整个编辑器。`remember` 为真时持久化所选动作并设 `ask: false` |
 
-事件：`shell://close-requested`（无负载）。外壳拦住关窗后发一次，界面确认可以关就调 `close_window`。
-
-那为什么不直接在界面里 `getCurrentWindow().close()`：它会让 `CloseRequested` 再走一遍，
-脏标记还在就会被拦回来，于是窗口永远关不掉。
+事件：`shell://quit-requested`（无负载）。托盘菜单选「退出 KeyMouse」时先显示主窗口，再请求退出，不执行记住的隐藏动作；不跳过未保存确认，也不改变关窗偏好。单击托盘图标、选择「打开编辑器」或再次启动编辑器都会还原已有窗口。
 
 ## 日志
 
 界面里没接住的异常（`window.onerror` / `unhandledrejection`）推给外壳，和 Rust 侧的 panic
-落在同一个文件：`%LOCALAPPDATA%\KeyMouse\editor-crash.log`（老外壳写的也是这份，
-用户那句"看那个日志"换个外壳仍成立）。
+落在同一个文件：`%LOCALAPPDATA%\KeyMouse\editor-crash.log`。
 
 | 命令 | 入参 | 出参 |
 | --- | --- | --- |
@@ -421,9 +417,8 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 
 1. **记的是哪一份文件就用哪个路径**，不要去重时改成"规范化路径"再显示——用户认的是自己
    打开时的那个名字。
-2. 关窗时的尺寸由**外壳**自己记、也由外壳自己恢复（`CloseRequested` 与 `close_window` 两条路都记，`.setup()` 里改窗口尺寸）。界面不必
-   关心：界面可能在那一刻已经没了。
-3. 列表上限 8 条，界面只显示前 5 条。老外壳也是这个数。
+2. 确认退出时的尺寸由**外壳**记录（`apply_window_close`），下次启动时在 `.setup()` 中恢复；隐藏到托盘不会销毁窗口。
+3. 列表上限 8 条，界面只显示前 5 条。
 
 ## 分组与长按阈值（也只在本机）
 

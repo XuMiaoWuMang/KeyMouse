@@ -5,7 +5,7 @@
 //! （置顶、可拖、上面一个「停止」），录完再还原。
 //!
 //! 为什么不是第二块悬浮窗口：Tauri 的第二块 webview 在本机实测**不合成**
-//! （data: URL 也是空白），而老外壳的 `NativeIsland` 是自绘的 Win32 窗口。
+//! （data: URL 也是空白）。
 //! 与其在这个壳里再造一个自绘窗口，不如先把"够得着"这件事用已经验证过的
 //! webview 做出来；ADR 0001 的未决问题 6 记着这条取舍。
 
@@ -55,9 +55,7 @@ pub fn enter_mini(window: Window, state: tauri::State<'_, MiniState>) -> Result<
         on_top,
     });
 
-    window
-        .set_always_on_top(true)
-        .map_err(|e| e.to_string())?;
+    window.set_always_on_top(true).map_err(|e| e.to_string())?;
     window
         .set_size(LogicalSize::new(420.0, MINI_HEIGHT))
         .map_err(|e| e.to_string())?;

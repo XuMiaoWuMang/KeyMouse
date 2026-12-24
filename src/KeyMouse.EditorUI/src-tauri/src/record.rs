@@ -7,11 +7,10 @@
 //! 要录那些窗口，用户得显式选「以管理员权限录制」（见 [`record_flow_elevated`]）：
 //! 那一刻会弹一次 UAC，之后录制在一个提权进程里跑。代价说清楚：外壳**够不着**那个
 //! 提权进程——既杀不掉它，也送不进停止键（UIPI 不许低权限进程向高权限窗口注入输入），
-//! 所以停止键只能由用户自己按（`Ctrl+Alt+Q`，或连按两次 `Esc`），外壳这边靠"文件出现
-//! 了没有"判断这一轮结束了没有。
+//! 所以停止键只能由用户自己按（`Ctrl+Alt+Q`，或连按两次 `Esc`），外壳等待启动器转交录制进程的退出码。
 //!
 //! 普通录制的停止键由外壳注册（`hotkey.rs` 的 `Action::Recording`），收到后调
-//! [`record_stop`]：先置命名事件让命令行自己写盘，5 秒不退才兜底 `run_cancel`。
+//! [`record_stop`]：先置命名事件让命令行自己写盘，收尾成功后由退出事件通知编辑器。
 //! 这样不依赖录制进程的低层钩子是否抢得到前台按键，也不会去注入组合键。
 
 use std::process::Stdio;
@@ -130,11 +129,8 @@ pub fn record_flow_elevated(
 /// 通知录制命令行自己收尾（写文件、打印摘要），优先使用命名事件。
 ///
 /// 外壳全局热键与界面共用此入口；只有旧 CLI 没有命名事件时才注入停止键。
-/// 5 秒还没退出才杀进程，避免界面一直卡在“录制中”。
-///
-/// 这 5 秒是留给它写文件的：收到停止键之后，它要把录到的东西落盘、打印摘要、退出。
-/// 太短会在最不该打断的时刻打断（写了一半的 json）；太长则"停止"按下去要愣好几秒才有反应。
-/// 1300 步的实录落盘实测不到 1 秒，5 秒是留足余量又不至于让人以为卡住的值。
+/// 长录制要编码视频并逐步写入证据图。停止信号已送达时，由正常退出事件收尾。
+/// 只有旧版 CLI 的兼容路径才需要超时后终止进程。
 #[tauri::command]
 pub fn record_stop(app: AppHandle) -> Result<&'static str, String> {
     let cli = crate::run::cli_path_of()?;
@@ -143,8 +139,10 @@ pub fn record_stop(app: AppHandle) -> Result<&'static str, String> {
     // 下一步之前收尾并写盘。这条路不依赖前台窗口，也不依赖注入的键被钩子看见——
     // HUD 不抢焦点，但它也不是可靠的按键接收者。
     // 置不上（老版本命令行没建这个事件）才回落到注入 Ctrl+Alt+Q。
-    if !signal_stop(&app) {
-        crate::process::cli_command(&cli)
+    if signal_stop(&app) {
+        return Ok("stopping");
+    }
+    crate::process::cli_command(&cli)
             .args(["key", "combo", "ctrl+alt+q"])
             .env("KEYMOUSE_OUTPUT_ENCODING", "utf-8")
             .stdin(Stdio::null())
@@ -152,7 +150,6 @@ pub fn record_stop(app: AppHandle) -> Result<&'static str, String> {
             .stderr(Stdio::null())
             .status()
             .map_err(|e| format!("发停止键失败：{e}"))?;
-    }
 
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(5000) {

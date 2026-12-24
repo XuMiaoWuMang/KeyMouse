@@ -1,9 +1,8 @@
 //! 流程格式的契约：界面照它渲染，不再各写一份字段表。
 //!
-//! 老外壳（WinUI）是直接读 `KeyMouse.Core.Flow.Validation` 里的 `FlowSchema`；新外壳是独立进程，
+//! 编辑器与引擎是独立进程，
 //! 所以走命令行要一份 `KeyMouse schema` 的 JSON。多一次进程启动，换来的是
 //! **契约只有一份**：命令行加了字段，界面下次打开就有，不需要两边同步改代码。
-
 
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +32,10 @@ pub fn flow_schema() -> Result<SchemaPayload, String> {
 
     let json = read_schema(&cli)?;
     let _ = CACHED.set(json.clone());
-    Ok(SchemaPayload { json, cli_path: cli.display().to_string() })
+    Ok(SchemaPayload {
+        json,
+        cli_path: cli.display().to_string(),
+    })
 }
 
 pub(crate) fn read_schema(cli: &std::path::Path) -> Result<String, String> {
@@ -53,10 +55,13 @@ pub(crate) fn read_schema(cli: &std::path::Path) -> Result<String, String> {
         ));
     }
 
-    let json = String::from_utf8(output.stdout)
-        .map_err(|_| "schema 的输出不是 UTF-8".to_string())?;
+    let json =
+        String::from_utf8(output.stdout).map_err(|_| "schema 的输出不是 UTF-8".to_string())?;
     if !json.trim_start().starts_with('{') {
-        return Err(format!("schema 的输出不像 JSON：{}", json.chars().take(80).collect::<String>()));
+        return Err(format!(
+            "schema 的输出不像 JSON：{}",
+            json.chars().take(80).collect::<String>()
+        ));
     }
 
     Ok(json)

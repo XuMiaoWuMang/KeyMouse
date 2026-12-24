@@ -15,21 +15,21 @@ internal static partial class Probe
 
     internal static (string Text, double? Confidence, LineInfo[] Lines) ReadOnce(
         WindowInfo window, bool windowSpace, (int X, int Y, int W, int H) region, string capture = "screen",
-        string engine = "auto")
+        string engine = "auto", CancellationToken token = default)
     {
         ValidateRegion(window, windowSpace, region);
         NativeCapture.Frame frame = CaptureRegion(window, windowSpace, region, capture);
         var prepared = Preprocess(frame, 1, 0, nearest: false);
-        return RunOcr(prepared, engine, languages: DefaultLanguages, tessdata: DefaultTessdata());
+        return RunOcr(prepared, engine, languages: DefaultLanguages, tessdata: DefaultTessdata(), token);
     }
 
     /// <summary>屏幕区域的一次读取：不进窗口、不做窗口校验，读的是桌面绝对坐标。</summary>
     internal static (string Text, double? Confidence, LineInfo[] Lines) ReadOnceScreen(
-        (int X, int Y, int W, int H) region, string engine = "auto")
+        (int X, int Y, int W, int H) region, string engine = "auto", CancellationToken token = default)
     {
         NativeCapture.Frame frame = CaptureScreenRegion(region);
         var prepared = Preprocess(frame, 1, 0, nearest: false);
-        return RunOcr(prepared, engine, languages: DefaultLanguages, tessdata: DefaultTessdata());
+        return RunOcr(prepared, engine, languages: DefaultLanguages, tessdata: DefaultTessdata(), token);
     }
 
     /// <summary>
@@ -41,14 +41,22 @@ internal static partial class Probe
     /// Anything else is treated as a path/name for the external engine, exactly as before.
     /// </summary>
     private static (string Text, double? Confidence, LineInfo[] Lines) RunOcr(
-        NativeCapture.Frame prepared, string engine, string languages, string? tessdata)
+        NativeCapture.Frame prepared, string engine, string languages, string? tessdata, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         bool wantsBuiltin = engine is "auto" or "builtin" or "";
         if (wantsBuiltin)
         {
             if (TryBuiltin(out PaddleOcr? ocr, out string? why) && ocr is not null)
             {
-                PaddleOcr.OcrRead read = ocr.Read(prepared.Bgra, prepared.Width, prepared.Height);
+                PaddleOcr.OcrRead read;
+                try { read = ocr.Read(prepared.Bgra, prepared.Width, prepared.Height, token); }
+                catch (Microsoft.ML.OnnxRuntime.OnnxRuntimeException ex)
+                {
+                    // ONNX reports a terminated inference as a native failure, not task cancellation.
+                    token.ThrowIfCancellationRequested();
+                    throw new CommandFailure(ExitUnreadable, $"PaddleOCR 识别失败：{ex.Message}");
+                }
                 if (read.Lines.Length == 0) return (string.Empty, null, []);
 
                 var lines = new LineInfo[read.Lines.Length];

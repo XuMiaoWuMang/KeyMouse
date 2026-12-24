@@ -83,6 +83,7 @@ internal sealed class FlowCondition
     public string? Match { get; set; }
     public int? MaxErrors { get; set; }
     public int? TimeoutMs { get; set; }
+    public int? AttemptTimeoutMs { get; set; }
     public int? IntervalMs { get; set; }
     public int? Confirm { get; set; }
 
@@ -100,6 +101,7 @@ internal sealed class FlowProbe
     public FlowRegion? Region { get; set; }
     public string? Match { get; set; }
     public int? MaxErrors { get; set; }
+    public int? AttemptTimeoutMs { get; set; }
 }
 
 internal sealed class FlowStep
@@ -112,7 +114,7 @@ internal sealed class FlowStep
     public string Type { get; set; } = "";
 
     /// <summary>
-    /// 要输入的文字。换行**只允许 \n**：WinUI 的 TextBox 存的是裸 \r，Windows 文件里是 \r\n，
+    /// 要输入的文字。换行**只允许 \n**：旧流程可能含裸 \r，Windows 文件里是 \r\n，
     /// 两者直接写进流程文件后，引擎会把 \r 当作 CRLF 的前半个字符跳掉——"编辑器里明明三行，打出来一行"。
     /// 在模型这一层折平，读入、编辑、保存三条路就都干净了。
     /// </summary>
@@ -131,6 +133,7 @@ internal sealed class FlowStep
     public string? Combo { get; set; }
     public int? IntervalMs { get; set; }
     public int? TimeoutMs { get; set; }
+    public int? AttemptTimeoutMs { get; set; }
     public string? Match { get; set; }
     public int? MaxErrors { get; set; }
     public int? Confirm { get; set; }

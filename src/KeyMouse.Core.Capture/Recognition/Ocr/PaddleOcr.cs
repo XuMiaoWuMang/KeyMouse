@@ -122,21 +122,26 @@ internal sealed class PaddleOcr : IDisposable
     /// Reads one frame. Boxes and rects come back in frame coordinates, which is what the probe's
     /// region maths already expects.
     /// </summary>
-    internal OcrRead Read(byte[] bgra, int width, int height)
+    internal OcrRead Read(byte[] bgra, int width, int height, CancellationToken token = default)
     {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            token.ThrowIfCancellationRequested();
+            // Options belong to this frame only; cancelling it must not poison the cached sessions.
+            using var options = new RunOptions();
+            using var registration = token.Register(() => options.Terminate = true);
 
-            List<DbPostProcess.Box> boxes = Detect(bgra, width, height);
+            List<DbPostProcess.Box> boxes = Detect(bgra, width, height, options);
             if (boxes.Count == 0) return OcrRead.Empty;
 
             var lines = new List<OcrLine>(boxes.Count);
             foreach (DbPostProcess.Box box in boxes)
             {
+                token.ThrowIfCancellationRequested();
                 byte[] crop = OcrImage.Crop(bgra, width, height, (box.X, box.Y, box.Width, box.Height), out int cropWidth,
                     out int cropHeight);
-                (string text, double score) = Recognize(crop, cropWidth, cropHeight);
+                (string text, double score) = Recognize(crop, cropWidth, cropHeight, options);
                 if (text.Length == 0 || score < DropScore) continue;
                 lines.Add(new OcrLine(text, score, [box.X, box.Y, box.Width, box.Height]));
             }
@@ -149,7 +154,7 @@ internal sealed class PaddleOcr : IDisposable
         }
     }
 
-    private List<DbPostProcess.Box> Detect(byte[] bgra, int width, int height)
+    private List<DbPostProcess.Box> Detect(byte[] bgra, int width, int height, RunOptions options)
     {
         double scale = OcrImage.ScaleForMax(width, height, DetLimitSide);
         int targetWidth = Math.Min(DetMaxSide, Math.Max(32, (int)Math.Round(width * scale)));
@@ -161,7 +166,7 @@ internal sealed class PaddleOcr : IDisposable
         float[] tensor = OcrImage.ToTensor(resized, targetWidth, targetHeight, DetMean, DetStd);
 
         var input = new DenseTensor<float>(tensor, [1, 3, targetHeight, targetWidth]);
-        using var results = _det.Run([NamedOnnxValue.CreateFromTensor(_detInput, input)]);
+        using var results = _det.Run([NamedOnnxValue.CreateFromTensor(_detInput, input)], _det.OutputNames, options);
         Tensor<float> output = results.First().AsTensor<float>();
         int[] dims = output.Dimensions.ToArray();
         int mapHeight = dims[^2];
@@ -172,7 +177,7 @@ internal sealed class PaddleOcr : IDisposable
         return DbPostProcess.Extract(output.ToArray(), mapWidth, mapHeight, scaleX, scaleY, DbPostProcess.Options.Default);
     }
 
-    private (string Text, double Score) Recognize(byte[] crop, int cropWidth, int cropHeight)
+    private (string Text, double Score) Recognize(byte[] crop, int cropWidth, int cropHeight, RunOptions options)
     {
         int targetWidth = Math.Max(1, (int)Math.Round(cropWidth * (double)RecHeight / cropHeight));
         targetWidth = Math.Min(RecMaxWidth, targetWidth);
@@ -180,7 +185,7 @@ internal sealed class PaddleOcr : IDisposable
         float[] tensor = OcrImage.ToTensor(resized, targetWidth, RecHeight, RecMean, RecStd);
 
         var input = new DenseTensor<float>(tensor, [1, 3, RecHeight, targetWidth]);
-        using var results = _rec.Run([NamedOnnxValue.CreateFromTensor(_recInput, input)]);
+        using var results = _rec.Run([NamedOnnxValue.CreateFromTensor(_recInput, input)], _rec.OutputNames, options);
         Tensor<float> output = results.First().AsTensor<float>();
         int[] dims = output.Dimensions.ToArray();
         int timesteps = dims[^2];
