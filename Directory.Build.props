@@ -14,8 +14,8 @@
     发版流程见 docs/guide/release.md：改这里 → 提交 → 打 cli-v* / gui-v* 标签。
   -->
   <PropertyGroup>
-    <ProductVersion>3.0.0</ProductVersion>
-    <EngineVersion>3.0.0</EngineVersion>
+    <ProductVersion>3.1.0</ProductVersion>
+    <EngineVersion>3.1.0</EngineVersion>
   </PropertyGroup>
 
   <!-- 所有项目共用的编译约定：语言版本与确定性构建。 -->

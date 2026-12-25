@@ -65,6 +65,10 @@ foreach ($line in $commits) {
     if ($parts2.Count -lt 2) { continue }
     $sha = $parts2[0]; $subject = $parts2[1]
 
+    # A dedicated release-preparation commit only aligns version metadata and archives the
+    # changelog. Keep it out of the user-facing list so the release describes product changes.
+    if ($subject -match '^chore\(release\):\s*') { continue }
+
     # 只保留对用户有意义的类型；纯版本号、合并、以及空提交不进清单。
     if ($subject -match '^(\w+)(\(([^)]*)\))?!?:\s*(.+)$') {
         $type = $Matches[1]; $scope = $Matches[3]; $text = $Matches[4]

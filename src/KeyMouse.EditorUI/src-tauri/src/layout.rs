@@ -220,7 +220,7 @@ fn initial_path() -> Option<String> {
 mod resolution_tests {
     use super::*;
 
-    const VERSION: &str = "KeyMouse 3.0.0";
+    const VERSION: &str = "KeyMouse 3.1.0";
 
     #[test]
     fn skips_unstartable_artifact_and_release_cli() {
